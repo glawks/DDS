@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.8.0. Where this text and the code differ, the code is right.
+0.9.0. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -22,7 +22,7 @@ Everything else reads one or both of them.
  kills, damage taken, deaths
         |                    \
         v                     v
-   Director (level)       Pacer (tension, phase) <--- level, health
+   Director (level)       Pacer (tension, phase) <--- level, health, enemies engaged
         |                     |
         |                     v
         |                  waves ----> special enemies (chance by level and need)
@@ -36,6 +36,7 @@ Everything else reads one or both of them.
 |---|---|---|
 | `src/director.h/.cpp` | The level, and the multipliers it gives | No |
 | `src/pacer.h/.cpp` | Build-up, wave, rest | No |
+| `src/engaged.h` | Which enemies are in a fight with the player | No |
 | `src/reinforcements.h` | Which enemies can be sent, how far, and how they did | No |
 | `src/relief.h` | Drop rates, and the special enemies' numbers | No |
 | `src/ranks.h` | The rank names shown to the player | No |
@@ -99,21 +100,34 @@ counts. The round being fought is never edited.
 
 `Pacer` in `src/pacer.cpp`.
 
-**Build-up.** Seconds of play before a wave: 150 at level -1, 90 at 0, 45 at +1, evenly between. The
-**Waves** setting scales that. A wave that is due still waits while:
+**Who is engaged.** Twice a second `src/engaged.h` judges every living enemy near the player, sent by the
+mod or not. It counts for 8 s after it is hit, or was within 10 units as the player got hurt, and for
+3 s after it came at him. It never counts beyond 25 units. An enemy that stands far off, sleeps or lost
+him stops counting by itself. The game has no such flag that is the same for all enemies; this is a
+guess from what they all show, and a shooter that stands still is only seen once it hits or is hit.
+
+**Build-up.** Seconds before a wave: 150 at level -1, 90 at 0, 45 at +1, evenly between, times the
+**Waves** setting, and by chance up to a quarter more or less. They only run at full speed while nobody is
+engaged: at half with one or two, and not at all with three or more. A wave that is due still waits while:
 
 - the level is -0.6 or lower (no waves at all),
+- three or more enemies are engaged,
 - the player has under 35% health,
 - tension is 0.7 or more, or
 - nobody can be sent: no held enemy near, an arena challenge, a ship level, or playing as Clank.
 
 **Tension** is 0 to 1. Losing a full bar of health adds 1.5, a kill adds 0.06, and it drains by 0.05 a
-second. It only delays a wave's start. It does not stop one that has begun.
+second, at under a third of that while anyone is engaged. It delays a wave and makes the rest longer. It
+does not stop a wave that has begun, and it never touches the level.
 
-**Wave.** Size is `round(3 + 4 x level x strength)`, from 1 to 10. Enemies come 0.6 s apart. It ends
-when a quarter or fewer of those sent are left, or after 45 s.
+**Wave.** Size is `round(3 + 4 x level x strength)`, by chance up to a quarter more or less, from 1 to 10.
+Enemies come 0.4 to 1.2 s apart. Once all have come it ends when a quarter or fewer of them are left, or
+when nobody was engaged for 12 s. No wave is longer than 90 s.
 
-**Rest.** 20 s, then the next build-up starts.
+**Rest.** Until there were 5 s with at most one enemy engaged, tension at 0.25 or less and health at 35%
+or more: at least 10 s, at most 60. Then the next build-up starts.
+
+The log has a `pace:` line for each change of phase.
 
 ### Where wave enemies come from
 
@@ -202,7 +216,7 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
 
 - **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers and
   the ranks.
-- **Only in tests against a pretend game** (`tests/load_test.cpp`): waves, the registry's effect, arena rounds, special enemies,
+- **Only in tests against a pretend game** (`tests/load_test.cpp`): waves, the pacing, the registry's effect, arena rounds, special enemies,
   the health bar and drops.
 - **Only read in the decompiled code:** every entry of the registry. The log's `wave:` lines are there to
   confirm or correct them.
@@ -221,10 +235,9 @@ No tuning number has come from measured play. They are first guesses.
    are only felt through kills and damage.
 4. **A lot moves at once.** At a high level enemies hit harder, live longer, are more numerous and the
    guns are weaker, together. Would fewer changes, or ones brought in one after another, feel better?
-5. **Tension is simple.** It ignores how many enemies are close, how low ammo is and how long the fight
-   has lasted. L4D2's director also has a peak phase it holds, then a relax phase that lasts until the
-   players have moved on. This one's rest is a fixed 20 s.
-6. **Waves ignore progress.** They are timed, with no idea of how far through the level the player is,
+5. **Who is engaged is a guess** (see above). It ignores how strong each enemy is and how low ammo is.
+   L4D2's relax phase also lasts until the players have moved on; this one's does not look at that.
+6. **Waves ignore progress.** They follow the fight, but have no idea of how far through the level the player is,
    or whether they are backtracking or standing still.
 7. **Help can be farmed.** Drops follow need, so staying at low health near easy enemies pays.
 8. **Special enemies are only numbers.** What behaviour could be added without new models or animations?

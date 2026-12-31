@@ -2,6 +2,18 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.9.0
+
+Tested against a pretend game only.
+
+- The pacing follows the fight. Twice a second the mod counts the enemies engaged with Ratchet, its own and
+  the level's (`src/engaged.h`). A build-up slows in a skirmish and stands still with three or more
+  engaged, and no wave starts on top of such a fight.
+- The rest lasts until things are calm, 10 to 60 s, instead of always 20.
+- A wave that nobody fights ends after 12 s, and one that is fought may last 90 s. It was 45 s for both.
+- The build-up, the size of a wave and the gaps between its enemies vary by chance.
+- The log tells each change of phase and why; the live numbers show the enemies engaged and the tension.
+
 ## 0.8.0
 
 Tested against a pretend game only. Which enemy keeps to its ground is from reading the decompiled game,

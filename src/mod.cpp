@@ -19,6 +19,7 @@
 
 #include "arena.h"
 #include "director.h"
+#include "engaged.h"
 #include "game.h"
 #include "openrac/games/rac2.hpp"
 #include "openrac/mod.hpp"
@@ -41,6 +42,9 @@ constexpr float kLoneDistance = 15.0f;
 // The enemies held back for the waves: at most this many in a level, and of each enemy.
 constexpr int kReservesMost = 48;
 constexpr int kReservesEach = 2;
+
+// The most enemies watched for who is in a fight.
+constexpr std::size_t kWatched = 256;
 
 // Where a wave comes from: enemies whose own ground is near (reinforcements.h) and this level with
 // Ratchet,
@@ -131,6 +135,14 @@ struct Sent {
     bool stirred = false;    // which has changed since.
 };
 
+// An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
+struct Watched {
+    std::uint32_t moby = 0;
+    int oclass = -1;
+    Place last;
+    Foe foe;
+};
+
 // A round of an arena, with the game's own numbers.
 struct Round {
     std::uint32_t at = 0;
@@ -189,6 +201,10 @@ struct State {
     std::vector<Reserve> reserves;
     std::vector<Sent> sent;
     Tallies tallies;         // How each kind did, since the game was started.
+    std::vector<Watched> watched;  // Never more than it has room for: nothing is allocated in play.
+    int look_ticks = 0;            // Until the next look at them.
+    int engaged = 0;               // How many were at the last.
+    double pace_chance = 0.0;      // Another each tick, for the pacer.
     bool told_none = false;  // The log has why the wave now due does not come.
     int spot_try = 0;        // Of kSpotTries, for the enemy to come next.
     float spot_turn = 0.0f;  // Turns the spots, so that waves differ.
@@ -384,6 +400,11 @@ void take_damage(Original original, std::int32_t amount) {
         const double share = static_cast<double>(before - after) / std::max({most, before, 1});
         state().director.hurt(share);
         state().pacer.hurt(share);
+
+        for (Watched& one : state().watched) {
+            one.foe.hurt_him();
+        }
+
         refresh_values();
 
         if (after == 0) {
@@ -392,8 +413,19 @@ void take_damage(Original original, std::int32_t amount) {
     }
 }
 
-// One of a wave was hit or killed: it is in the fight.
-void sent_hit(std::uint32_t moby) {
+void watch(std::uint32_t moby);
+
+// An enemy was hit or killed: it is in the fight.
+void enemy_hit(std::uint32_t moby) {
+    // One that the level made since it loaded is new here.
+    watch(moby);
+
+    for (Watched& one : state().watched) {
+        if (one.moby == moby) {
+            one.foe.fought();
+        }
+    }
+
     for (Sent& sent : state().sent) {
         sent.hit |= sent.ticks > 0 && sent.moby == moby;
     }
@@ -434,7 +466,7 @@ void record_death(Original original, std::uint32_t moby, std::int32_t flags, std
 
     // Before too: they come from where it is.
     if (enemy) {
-        sent_hit(moby);
+        enemy_hit(moby);
         drop_for(moby);
     }
 
@@ -482,7 +514,7 @@ void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
         return;
     }
 
-    sent_hit(victim);
+    enemy_hit(victim);
     double scale = 1.0 / values.enemy_health;
 
     if (values.lone_health != 1.0 && is_lone(victim)) {
@@ -760,6 +792,55 @@ bool still_there(std::uint32_t moby, int oclass) {
 // Where held enemies wait: this far along x from their places. Out of the level, or one squad's
 // attacker, which is its member nearest to Ratchet, could be one that never moves.
 constexpr float kParked = 2000.0f;
+constexpr float kPutThere = 20.0f;
+
+// Adds an enemy to those watched, in the place of one that is gone when there is no more room.
+void watch(std::uint32_t moby) {
+    auto& watched = state().watched;
+    Watched* free = nullptr;
+
+    for (Watched& one : watched) {
+        if (one.moby == moby && one.oclass == moby_class(moby)) {
+            return;
+        }
+
+        if (one.moby == moby || (free == nullptr && !still_there(one.moby, one.oclass))) {
+            free = &one;
+        }
+    }
+
+    const Watched fresh{moby, moby_class(moby), place_of(moby), {}};
+
+    if (free != nullptr) {
+        *free = fresh;
+    } else if (watched.size() < kWatched) {
+        watched.push_back(fresh);
+    }
+}
+
+// Twice a second: how many enemies are in a fight with Ratchet.
+void look_around(const Place& hero) {
+    if (--state().look_ticks > 0) {
+        return;
+    }
+
+    state().look_ticks = ticks(kLookSeconds);
+    state().engaged = 0;
+
+    for (Watched& one : state().watched) {
+        if (!still_there(one.moby, one.oclass)
+            || (read<std::uint16_t>(one.moby + kMobyFlags) & kFlagNoUpdate) != 0) {
+            continue;
+        }
+
+        const Place now = place_of(one.moby);
+        const float went = flat_distance(now, one.last);
+        one.last = now;
+        // Farther than any enemy runs in that time: it was put there.
+        state().engaged +=
+            one.foe.look(flat_distance(now, hero), now.z - hero.z, went < kPutThere ? went : 0.0f);
+    }
+}
 
 void hold(const Reserve::Piece& piece) {
     write<std::uint16_t>(
@@ -1080,6 +1161,10 @@ void set_enemy_count(int level) {
     state().next_special = -1;
     state().special_due = false;
     state().dead_now = {};
+    state().watched.clear();
+    state().watched.reserve(kWatched);
+    state().look_ticks = 0;
+    state().engaged = 0;
 
     if (!state().waves && !state().director.settings().enemy_count) {
         return;
@@ -1253,6 +1338,17 @@ void set_enemy_count(int level) {
 
     if (values.fewer_enemies <= 0.0) {
         make_reserves();
+    }
+
+    // The copies too: those held back are far off until they come.
+    if (state().waves && !in_space()) {
+        for (const openrac_moby& moby : state().mod->moby_list()) {
+            const std::uint32_t at = moby_at(moby.slot);
+
+            if ((moby.flags & OPENRAC_MOBY_DEAD) == 0 && in_ram(at, kMobyBytes) && is_enemy(at)) {
+                watch(at);
+            }
+        }
     }
 
     for (const openrac_moby& moby : placed) {
@@ -1829,7 +1925,7 @@ bool send_one(const Place& hero) {
             }
         }
 
-        state().pacer.came();
+        state().pacer.came(state().pace_chance);
         char text[240];
         std::snprintf(
             text, sizeof text, "wave: enemy %d, class %d%s, at %.0f %.0f %.0f, %.0f from you and %.0f from its own ground, "
@@ -1982,8 +2078,12 @@ void update_waves() {
 
     const Place hero = place_of(moby);
     report_sent(hero);
+    look_around(hero);
+    state().pace_chance = std::fmod(state().pace_chance + 0.6180339887, 1.0);
 
     Pacer::Now now;
+    now.engaged = state().engaged;
+    now.chance = state().pace_chance;
     now.level = state().director.level();
     now.strength = state().director.settings().strength;
     now.rate = state().wave_rate;
@@ -2004,8 +2104,21 @@ void update_waves() {
         }
     }
 
-    const bool fresh = state().pacer.phase() != Pacer::Phase::Wave;
+    const Pacer::Phase before = state().pacer.phase();
+    const double spent = state().pacer.spent();
+    const bool fresh = before != Pacer::Phase::Wave;
     const bool due = state().pacer.step(1.0 / state().disc->ticks_per_second, now);
+
+    if (state().pacer.phase() != before) {
+        static const char* const kPhases[] = {"build-up", "wave", "rest"};
+        char text[160];
+        std::snprintf(
+            text, sizeof text, "pace: %s after %.0f s of %s (%d enemies engaged, tension %.2f, health %.0f%%)",
+            kPhases[static_cast<int>(state().pacer.phase())], spent, kPhases[static_cast<int>(before)],
+            now.engaged, state().pacer.tension(), 100.0 * now.health
+        );
+        state().mod->info(text);
+    }
 
     // A wave starts: with a special one, or not.
     if (due && fresh) {
@@ -2035,11 +2148,11 @@ void update_waves() {
 
 std::string live_text() {
     const Values& v = state().values;
-    char text[260];
+    char text[300];
     std::snprintf(
         text, sizeof text,
         "DDS %+.2f %s%s | enemy dmg x%.2f hp x%.2f | guns x%.2f | ammo use x%.2f pickup x%.2f | "
-        "enemies %+d%% | wave %s %.0fs, %d held",
+        "enemies %+d%% | wave %s %.0fs, %d held | fight %d, tension %.1f",
         state().director.level(), tier_name(state().shown_tier),
         state().choice != 0 ? " (fixed)" : "", v.enemy_damage, v.enemy_health,
         v.gun_damage, v.ammo_use, v.ammo_pickup,
@@ -2048,7 +2161,8 @@ std::string live_text() {
         : state().pacer.phase() == Pacer::Phase::Wave         ? "NOW"
         : state().pacer.phase() == Pacer::Phase::Rest         ? "rest"
                                                               : "in",
-        state().pacer.wait(), static_cast<int>(state().reserves.size())
+        state().pacer.wait(), static_cast<int>(state().reserves.size()), state().engaged,
+        state().pacer.tension()
     );
     return text;
 }
@@ -2411,4 +2525,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.8.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.9.0", dds::load)

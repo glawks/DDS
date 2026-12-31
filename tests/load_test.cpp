@@ -642,6 +642,8 @@ int main(int argc, char** argv) {
             return true;
         };
         const auto out = [&] { std::vector<int> v; for (int s : g_copy_slots) if (s < 500 && !held(s)) v.push_back(s); return v; };
+        const auto a_wave = [] (std::size_t n) { return n >= 2 && n <= 4; };
+        const auto told = [] (const char* what) { int n = 0; for (std::size_t at = 0; (at = g_log.find(what, at)) != std::string::npos; ++at) ++n; return n; };
         const auto play = [&] (double seconds) { for (int i = 0; i < seconds * disc.ticks_per_second; ++i) frame(); };
         start(0);
         CHECK(g_copies == 16 && out().empty());  // Two each of the eight that may.
@@ -664,19 +666,20 @@ int main(int argc, char** argv) {
         CHECK(get<std::uint16_t>(moby_address(500) + kMobyFlags) == 0x4000);
         // A wave waits while he is over a gap, and comes once he is back.
         start(0);
-        play(89.5);
+        play(65);
         put<float>(kHeroAt + kMobyPosition + 8, -3.0f);
-        play(5);
+        play(55);
         CHECK(out().empty());
         put<float>(kHeroAt + kMobyPosition + 8, 0.0f);
-        play(4);
-        CHECK(out().size() == 3);
+        play(6);
+        CHECK(a_wave(out().size()));
         start(0);
         g_lines = g_settled = 0;
-        play(80);
+        play(66);
         CHECK(out().empty() && g_lines == 0);
-        play(15);  // Three come after a minute and a half, with their guns, and no more for now.
-        CHECK(out().size() == 3 && g_settled == 6);
+        play(50);  // Two to four come within two minutes, with their guns, and no more for now.
+        const std::size_t first = out().size();
+        CHECK(a_wave(first) && g_settled == 2 * (int)first);
         for (int s : out()) {
             const auto m = moby_address(s);
             const float x = get<float>(m + kMobyPosition), y = get<float>(m + kMobyPosition + 4);
@@ -687,14 +690,20 @@ int main(int argc, char** argv) {
             CHECK(!held(s + 400));
             CHECK(near(get<float>(moby_address(s + 400) + kMobyPosition), x));
         }
-        play(40);
-        CHECK(out().size() == 3);
+        play(20);
+        CHECK(out().size() == first);
         for (int s : out()) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);  // Killed: a rest, and the next.
-        play(100);
-        CHECK(out().size() == 3);
+        play(130);
+        CHECK(!out().empty());
+        // No wave while three enemies are in a fight with him, those sent or not; then one.
+        start(0);
+        g_log.clear();
+        for (int i = 0; i < 100; ++i) { play(2); for (int e = 0; e < 3; ++e) hit(moby_address(e), kShot); }
+        CHECK(out().empty() && told("pace:") == 0);
+        play(130);
+        CHECK(!out().empty() && told("pace: wave after") >= 1 && told("pace: rest after") >= 1);
         // One that keeps to its ground (20 to 29 along x) comes no farther than that from it, and not
         // at all while he is out of its reach; the log says so once.
-        const auto told = [] (const char* what) { int n = 0; for (std::size_t at = 0; (at = g_log.find(what, at)) != std::string::npos; ++at) ++n; return n; };
         g_tie = 0x30C;
         start(0);
         put<float>(kHeroAt + kMobyPosition, -5.0f);
@@ -703,13 +712,14 @@ int main(int argc, char** argv) {
         CHECK(out().empty() && told("16 of them keep to their ground; the nearest belongs 25 away") == 1);
         put<float>(kHeroAt + kMobyPosition, 10.0f);
         play(5);
-        CHECK(out().size() == 3 && told("(keeps to its ground)") == 3);
+        const int came = (int)out().size();
+        CHECK(a_wave(out().size()) && told("(keeps to its ground)") == came);
         for (int s : out()) CHECK(std::hypot(get<float>(moby_address(s) + kMobyPosition) - 20 - (s - 100) % 8, get<float>(moby_address(s) + kMobyPosition + 4)) < 20.1f);
         g_tie = 0;
         // Four that came and stood there: that kind is not sent again, even after a load.
         g_log.clear();
         play(15);
-        CHECK(told("stood still within 10 s") == 3 && told("not sent any more") == 0);
+        CHECK(told("stood still within 10 s") == came);
         for (int s : out()) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);
         play(130);
         CHECK(told("not sent any more") >= 1);
@@ -722,10 +732,11 @@ int main(int argc, char** argv) {
         CHECK(g_copies == 16);
         // One that is hit is in the fight.
         g_log.clear();
-        play(92);
+        for (int i = 0; i < 130 && out().empty(); ++i) play(1);
+        play(4);
         for (int s : out()) hit(moby_address(s), kShot);
-        play(12);
-        CHECK(told("fought within 10 s") == 3);
+        play(11);
+        CHECK(told("fought within 10 s") >= 2);
         // Asked for in the menu: at once. Water all round and a wall leave only what is open.
         g_wall = 4.0f;
         start(10000);

@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.8.0 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
+**0.9.0 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
 working in the real game. The waves, special enemies, drops and arena rounds are new, and tested against a pretend game
 only.
 
@@ -66,10 +66,14 @@ wave, a rest.
 
 | | Easing off | Middle | Hardest |
 |---|---|---|---|
-| Play before a wave | none come | 90 s | 45 s |
-| Enemies in it, at Strength 1 | none | 3 | 7 (10 at most, at Strength 2) |
+| Play before a wave, a quarter more or less | none come | 90 s | 45 s |
+| Enemies in it, at Strength 1, about | none | 3 | 7 (10 at most, at Strength 2) |
 
-A wave waits while you are nearly dead or in the thick of a fight, and none comes in an arena
+The time before a wave slows down while an enemy or two are after you and stops while three or more are,
+and no wave starts on top of such a fight. The rest after one lasts until things are calm: 10 seconds
+after an easy wave, up to a minute after a bad one.
+
+A wave also waits while you are nearly dead, and none comes in an arena
 challenge, on ship levels or while you play as Clank. The enemies are copies made as the level loads,
 held out of the game until they are needed: up to two of each enemy and 48 in a level, and new ones
 at each load or respawn. Only those whose own ground is within 35 units of you come, 9 to 18 units
@@ -83,7 +87,8 @@ turns up four times without ever joining the fight is not sent again until you s
 
 **Waves** sets how often, or Off. **Send a wave** in the mod's tab of OpenRAC's menu brings one at
 once. The log tells where each enemy came and what it did in its first ten seconds, a count for
-each kind, and why a wave that is due does not come. The pacing is at
+each kind, why a wave that is due does not come, and
+each change of pace. The pacing is at
 the top of `src/pacer.cpp`, the distances at the top of `src/mod.cpp`.
 
 ## Special enemies

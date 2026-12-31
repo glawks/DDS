@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "director.h"
+#include "engaged.h"
 #include "pacer.h"
 #include "reinforcements.h"
 #include "relief.h"
@@ -166,13 +167,14 @@ int main() {
         P p;
         P::Now now;
         now.ready = true;
+        now.chance = 0.5;
         const auto run = [&] (double seconds) {
             int came = 0;
             for (double t = 0; t < seconds; t += 0.1) if (p.step(0.1, now)) { p.came(); ++came; }
             return came;
         };
         CHECK(run(85) == 0 && run(10) == 3 && p.phase() == P::Phase::Rest);  // All gone at once.
-        CHECK(run(100) == 0 && run(15) == 3);
+        CHECK(run(96) == 0 && run(15) == 3);  // Ten seconds of rest at least, and the build-up.
         p.reset();
         p.hurt(1.0);
         CHECK(run(89) == 0);
@@ -180,8 +182,75 @@ int main() {
         CHECK(run(3) == 0 && run(10) == 3);
         p.reset();
         now.alive = 3;
-        CHECK(run(95) == 3 && p.phase() == P::Phase::Wave && run(20) == 0);
-        CHECK(run(30) == 0 && p.phase() == P::Phase::Rest);
+        CHECK(run(95) == 3 && p.phase() == P::Phase::Wave && run(5) == 0 && p.phase() == P::Phase::Wave);
+        CHECK(run(10) == 0 && p.phase() == P::Phase::Rest);  // No one fights it: over.
+
+        // One that is fought goes on, but not for ever.
+        p.reset();
+        CHECK(run(95) == 3);
+        now.engaged = 3;
+        CHECK(run(60) == 0 && p.phase() == P::Phase::Wave);
+        CHECK(run(40) == 0 && p.phase() == P::Phase::Rest);
+
+        // The rest lasts while they fight on, and while he is nearly dead; at most a minute.
+        now.alive = 0;
+        CHECK(run(40) == 0 && p.phase() == P::Phase::Rest);
+        now.engaged = 1;
+        CHECK(run(6) == 0 && p.phase() == P::Phase::Build);
+        now.engaged = 0;
+        for (const bool low : {false, true}) {
+            p.reset();
+            CHECK(run(95) == 3 && p.phase() == P::Phase::Rest);
+            if (low) now.health = 0.2;
+            else p.hurt(0.6);  // Hurt to nine tenths of tension: a longer rest than an easy wave's.
+            CHECK(run(12) == 0 && p.phase() == P::Phase::Rest);
+            CHECK(run(low ? 30 : 10) == 0 && (p.phase() == P::Phase::Rest) == low);
+            CHECK(run(25) == 0 && p.phase() == P::Phase::Build);
+            now.health = 1;
+        }
+
+        // A build-up stands still in a fight, goes at half speed in a skirmish, and no wave comes on
+        // top of a fight however long it was due.
+        p.reset();
+        now.engaged = 3;
+        CHECK(run(500) == 0 && near(p.spent(), 0));
+        now.engaged = 2;
+        CHECK(run(170) == 0 && run(15) == 3);
+        p.reset();
+        now.engaged = 0;
+        now.ready = false;
+        CHECK(run(100) == 0);
+        now.ready = true;
+        now.engaged = 3;
+        CHECK(run(30) == 0);
+        p.ask();  // But one that is asked for does.
+        CHECK(run(10) == 3);
+        now.engaged = 0;
+
+        // By chance: from three quarters to five quarters of the usual, and always within the most.
+        for (const double chance : {0.0, 1.0}) {
+            p.reset();
+            now.chance = chance;
+            CHECK(run(chance > 0 ? 111 : 66) == 0 && run(10) == (chance > 0 ? 4 : 2));
+        }
+        now.level = 1;
+        now.strength = 2;
+        p.reset();
+        CHECK(run(100) == 10);
+        now = {};
+        now.ready = true;
+
+        // Tension goes slower while anyone is engaged.
+        p.reset();
+        p.hurt(0.6);
+        run(4);
+        const double alone = p.tension();
+        p.reset();
+        p.hurt(0.6);
+        now.engaged = 1;
+        run(4);
+        CHECK(p.tension() > alone + 0.1);
+        now.engaged = 0;
         now.alive = 0;
         now.level = -1;
         p.reset();
@@ -196,6 +265,27 @@ int main() {
         CHECK(p.step(0.1, now));
         p.nobody();
         CHECK(p.phase() == P::Phase::Rest);
+    }
+    // Who is in a fight.
+    {
+        Foe foe;
+        CHECK(!foe.look(12, 0, 0) && !foe.look(8, 0, 0));  // Only he moved.
+        CHECK(foe.look(7, 0, 1));                          // It came at him.
+        int looks = 0;
+        while (foe.look(7, 0, 0)) ++looks;
+        CHECK(looks == 5);
+        foe.fought();
+        CHECK(foe.look(7, 0, 0) && !foe.look(26, 0, 0) && !foe.look(7, 11, 0) && foe.look(7, 0, 0));
+        Foe there, far;
+        there.look(9, 0, 0);
+        far.look(20, 0, 0);
+        there.hurt_him();
+        far.hurt_him();
+        CHECK(there.look(9, 0, 0) && !far.look(20, 0, 0));
+        Foe fresh;
+        fresh.hurt_him();  // Never looked at.
+        for (int i = 0; i < 4; ++i) fresh.look(20, 0, 0);
+        CHECK(!fresh.look(20, 0, 3));  // Going round him is not coming.
     }
     // Which enemies can be sent, and where.
     {
