@@ -69,6 +69,11 @@ public:
     void killed();
     void hurt(double share_of_max_health);
     void died();
+    void fell();  // Died with no hit: a fall, a crusher. Says little of how they fight.
+
+    // Enemies there are now for each one the level put there. With more of them there are more kills
+    // and more hits for the same stretch of the game, so each moves the level less, and the other way.
+    void set_crowd(double enemies_per_own);
 
     // `ammo_reserve`: how full the owned guns are on average, 0 to 1 (1 when there are none).
     Values values(double ammo_reserve) const;
@@ -84,6 +89,7 @@ private:
     Settings m_settings;
     double m_level = 0.0;
     double m_form = 0.0;
+    double m_share = 1.0;  // Of a step, for the crowd.
     int m_streak = 0;  // Kills since the last hit taken.
     int m_deaths = 0;  // Deaths with few kills between them.
     int m_tier = 0;

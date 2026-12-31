@@ -2,7 +2,7 @@
   "format": 2,
   "id": "dynamic-difficulty",
   "name": "Dynamic Difficulty System",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "author": "glawks",
   "description": "Going Commando adapts to how you play. Fight well and enemies hit harder, take more and come in greater numbers; struggle and they ease off, your guns hit harder and ammo goes further.",
   "license": "GPL-3.0-or-later",

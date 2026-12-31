@@ -204,6 +204,8 @@ struct State {
     std::vector<Watched> watched;  // Never more than it has room for: nothing is allocated in play.
     int look_ticks = 0;            // Until the next look at them.
     int engaged = 0;               // How many were at the last.
+    int own_enemies = 0;           // That the level put there,
+    int enemies_now = 0;       // and with those this mod added, or less those it left out.
     double pace_chance = 0.0;      // Another each tick, for the pacer.
     bool told_none = false;  // The log has why the wave now due does not come.
     int spot_try = 0;        // Of kSpotTries, for the enemy to come next.
@@ -358,14 +360,22 @@ void refresh_values() {
 
 // ---- What the player does ----
 
-void count_death() {
+// `hit`: by one, and not a fall.
+void count_death(bool hit) {
     // One death, however many ways it shows.
     if (state().dead) {
         return;
     }
 
     state().dead = true;
-    state().director.died();
+
+    if (hit) {
+        state().director.died();
+    } else {
+        state().director.fell();
+    }
+
+    state().mod->info(hit ? "death: by a hit" : "death: with no hit (a fall), which counts for less");
     refresh_values();
 }
 
@@ -408,7 +418,7 @@ void take_damage(Original original, std::int32_t amount) {
         refresh_values();
 
         if (after == 0) {
-            count_death();
+            count_death(true);
         }
     }
 }
@@ -1143,6 +1153,13 @@ void keep_reserves(const std::vector<Copy>& copies) {
     }
 }
 
+// Tells the director how many enemies there are for each of the level's own.
+void count_crowd() {
+    state().director.set_crowd(
+        state().own_enemies > 0 ? static_cast<double>(state().enemies_now) / state().own_enemies : 1.0
+    );
+}
+
 void set_enemy_count(int level) {
     const openrac_api& api = state().mod->api();
     openrac_mod* handle = state().mod->handle();
@@ -1161,6 +1178,8 @@ void set_enemy_count(int level) {
     state().next_special = -1;
     state().special_due = false;
     state().dead_now = {};
+    state().own_enemies = state().enemies_now = 0;
+    count_crowd();
     state().watched.clear();
     state().watched.reserve(kWatched);
     state().look_ticks = 0;
@@ -1339,6 +1358,10 @@ void set_enemy_count(int level) {
     if (values.fewer_enemies <= 0.0) {
         make_reserves();
     }
+
+    state().own_enemies = static_cast<int>(placed.size());
+    state().enemies_now = state().own_enemies + made - left_out;
+    count_crowd();
 
     // The copies too: those held back are far off until they come.
     if (state().waves && !in_space()) {
@@ -1581,7 +1604,7 @@ std::int32_t level_load(Original original, std::int32_t load, std::int32_t resum
 
     // The same level again from play: a death the health did not show (a fall).
     if (load == 0 && resume != 0 && level == state().played_level) {
-        count_death();
+        count_death(false);
     }
 
     state().played_level = level;
@@ -1926,6 +1949,8 @@ bool send_one(const Place& hero) {
         }
 
         state().pacer.came(state().pace_chance);
+        ++state().enemies_now;
+        count_crowd();
         char text[240];
         std::snprintf(
             text, sizeof text, "wave: enemy %d, class %d%s, at %.0f %.0f %.0f, %.0f from you and %.0f from its own ground, "
@@ -2310,7 +2335,7 @@ void on_frame() {
 
         // Down to nothing with no hit (a fall, a crusher).
         if (health <= 0 && state().health > 0) {
-            count_death();
+            count_death(false);
         } else if (health > 0) {
             state().dead = false;
         }
@@ -2525,4 +2550,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.9.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.10.0", dds::load)

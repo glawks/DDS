@@ -2,6 +2,18 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.10.0
+
+Tested against a pretend game and a simple model of players only.
+
+- A death with no hit (a fall, a crusher) lowers the difficulty a quarter as much as one in a fight, and does
+  not make the next death cost more.
+- Kills and damage taken count for less where this mod added enemies and for more where it left some out,
+  so its own enemies don't hurry the difficulty along.
+- The tests now play modelled players through 1200 fights each: every one settles at one difficulty from
+  either end, and better ones higher.
+- The log says of each death whether it was by a hit.
+
 ## 0.9.0
 
 Tested against a pretend game only.

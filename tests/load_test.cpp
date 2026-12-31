@@ -570,10 +570,16 @@ int main(int argc, char** argv) {
         hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(0, 1);
         put<std::int32_t>(disc.hero + kHeroHealth, 100);
         const int by_fall = level();
-        CHECK(by_fall == -2000);
+        CHECK(by_fall == -500 && by_hit < 4 * by_fall);  // A fall says little of how he fights.
         start(0);  // The health never seen at nothing: the reload says so.
         hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(0, 1);
-        CHECK(level() == -2000);
+        CHECK(level() == -500);
+
+        // A kill counts for less among the enemies that the mod added: here six to the level's ten.
+        start(5000);
+        CHECK(g_copies == 6);
+        kill(kMobys);
+        CHECK(std::abs(level() - 5000 - 60 * 10 / 16) <= 1);
 
         // Very hard chosen at the title: from the first load, through a death, and nothing moves it.
         CHECK(g_choice == 0 && g_choices.size() == 6 && g_choices[5] == "Very hard");

@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.9.0. Where this text and the code differ, the code is right.
+0.10.0. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -50,19 +50,24 @@ player's settings.
 
 ## Loop 1: the level
 
-`Director` in `src/director.cpp`. Only three things move it:
+`Director` in `src/director.cpp`. Only these move it:
 
 | Event | Step | Notes |
 |---|---|---|
 | An enemy dies | +0.012 | +0.018 from the 6th kill in a row without being hit. A second death within 5 s is the same one |
 | Damage taken | -0.15 x share of full health lost | Counted after the mod's own scaling |
-| Death | -0.20 | -0.08 more for each recent death, up to three. 15 clean kills clear the count |
+| Death by a hit | -0.20 | -0.08 more for each recent one, up to three. 15 clean kills clear the count |
+| Death with no hit (a fall, a crusher) | -0.05 | Does not make the next death cost more |
 
 Then:
 
 - **Room**: a step toward an end is multiplied by the distance left to it (`1 - level` going up from
   above 0), so the ends are approached slowly and left quickly.
-- **Challenge** (Relaxed, Balanced, Tough) multiplies the two negative rows by 1.5, 1 or 0.6.
+- **Crowd**: the kill and damage rows are divided by how many enemies there are now for each one the level
+  put there (extras, wave enemies and left-out ones counted), from half a step to one and a half. The mod's
+  own enemies would otherwise hurry the level along. Both rows are divided, so where a player settles
+  barely moves.
+- **Challenge** (Relaxed, Balanced, Tough) multiplies the negative rows by 1.5, 1 or 0.6.
 - **Adapts** (Slowly, Normally, Quickly) multiplies every step by 0.5, 1 or 2.
 
 So near 0 at default settings, a full bar of health costs about 12 ordinary kills, or 8 clean ones, and
@@ -227,8 +232,9 @@ No tuning number has come from measured play. They are first guesses.
 ## Weak points worth a second opinion
 
 1. **Kills are the only thing that raises the level.** In simulation this settles at one level for each
-   skill, from either end, because harder enemies also do more damage. But the enemies this mod adds
-   speed up the climb, and a fall costs as much as a lost fight.
+   skill, from either end, because harder enemies also do more damage (`play` in
+   `tests/director_test.cpp`). Whether real players do is not known. A hazard that hurts, such as lava, still
+   counts as a hit.
 2. **Skill is read narrowly.** Accuracy, time to kill, weapon choice, near misses, dodging and
    avoiding fights are not seen. A careful, slow player and a reckless fast one can look the same.
 3. **The upgrade curve is not seen.** Weapon levels, armour and maximum health grow over the game and

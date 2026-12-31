@@ -14,10 +14,14 @@ constexpr double kKillStep = 0.012;      // Up for each kill...
 constexpr int kCleanStreak = 6;          // ...and from this many kills without being hit,
 constexpr double kCleanBonus = 1.5;      // this much more.
 constexpr double kHurtStep = 0.15;       // Down for losing a full bar of health.
-constexpr double kDeathStep = 0.20;      // Down for a death,
-constexpr double kRepeatDeathStep = 0.08;  // and this much more for each one soon after another,
+constexpr double kDeathStep = 0.20;      // Down for a death in a fight,
+constexpr double kFallStep = 0.05;       // for one with no hit,
+constexpr double kRepeatDeathStep = 0.08;  // and for each one in a fight soon after another, more,
 constexpr int kMostRepeats = 3;          // up to this many.
 constexpr int kForgiveKills = 15;        // Kills in a row without a hit that end a run of deaths.
+
+constexpr double kLeastShare = 0.5;      // Of a kill's or a hit's step in a crowd,
+constexpr double kMostShare = 1.5;       // and where enemies were left out.
 
 // ---- Tuning: what the level does, at the easiest (-1) and the hardest (1) ----
 
@@ -111,7 +115,7 @@ void Director::killed() {
         m_deaths = 0;
     }
 
-    move(kKillStep * (m_streak >= kCleanStreak ? kCleanBonus : 1.0));
+    move(m_share * kKillStep * (m_streak >= kCleanStreak ? kCleanBonus : 1.0));
 }
 
 void Director::hurt(double share_of_max_health) {
@@ -120,7 +124,7 @@ void Director::hurt(double share_of_max_health) {
     }
 
     m_streak = 0;
-    move(-kHurtStep * std::min(share_of_max_health, 1.0) * style_scale(m_settings.style));
+    move(-m_share * kHurtStep * std::min(share_of_max_health, 1.0) * style_scale(m_settings.style));
 }
 
 void Director::died() {
@@ -128,6 +132,15 @@ void Director::died() {
     const int repeats = std::min(m_deaths, kMostRepeats);
     ++m_deaths;
     move(-(kDeathStep + kRepeatDeathStep * repeats) * style_scale(m_settings.style));
+}
+
+void Director::fell() {
+    m_streak = 0;
+    move(-kFallStep * style_scale(m_settings.style));
+}
+
+void Director::set_crowd(double enemies_per_own) {
+    m_share = enemies_per_own > 0.0 ? std::clamp(1.0 / enemies_per_own, kLeastShare, kMostShare) : 1.0;
 }
 
 Values Director::values(double ammo_reserve) const {

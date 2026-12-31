@@ -32,6 +32,44 @@ static double settles(Style style, int kills, double loss, Pace pace = Pace::Nor
     return d.level();
 }
 
+// A player who loses about `loss` of their health for each enemy of the original game, through many
+// fights with four of its own enemies each and as many more as the level adds. A model, not a
+// measurement: damage grows with enemy damage and with the time an enemy takes to kill.
+struct Played {
+    double level = 0.0;  // On average over the second half.
+    int fights = -1;     // Until it was first over 0.2.
+};
+
+static Played play(double loss, double from, bool crowd = true) {
+    Director d;
+    d.configure({});
+    d.set_level(from);
+    Played out;
+    double health = 1.0, chance = 0.0;
+    constexpr int kFights = 1200;
+
+    for (int fight = 0; fight < kFights; ++fight) {
+        const Values v = d.values(1.0);
+        const double many = 1.0 + v.extra_enemies - v.fewer_enemies;
+        d.set_crowd(crowd ? many : 1.0);
+
+        for (double enemy = 0.0; enemy < 4.0 * many; enemy += 1.0) {
+            chance = std::fmod(chance + 0.6180339887, 1.0);
+            const double hit = 2.0 * chance * loss * v.enemy_damage * v.enemy_health / v.gun_damage;
+            d.hurt(std::fmin(hit, health));
+            health -= hit;
+            if (health <= 0.0) { d.died(); health = 1.0; }
+            health = std::fmin(1.0, health + loss);
+            d.killed();
+        }
+
+        if (out.fights < 0 && d.level() > 0.2) out.fights = fight;
+        if (fight >= kFights / 2) out.level += d.level() / (kFights - kFights / 2);
+    }
+
+    return out;
+}
+
 int main() {
     // The original game at the start.
     Director d;
@@ -66,6 +104,38 @@ int main() {
     once.set_level(0.0);
     once.died();
     CHECK(-once.level() > first);
+
+    // A fall costs a quarter of a death in a fight, and does not make the next one cost more.
+    Director fallen;
+    fallen.configure({});
+    fallen.fell();
+    CHECK(near(fallen.level() * 4, -first));
+    fallen.set_level(0.0);
+    fallen.died();
+    CHECK(near(fallen.level(), -first));
+
+    // In a crowd each kill and hit counts for less, and within limits.
+    const auto step = [] (double crowd, bool kill) {
+        Director one;
+        one.configure({});
+        one.set_crowd(crowd);
+        if (kill) one.killed(); else one.hurt(0.5);
+        return one.level();
+    };
+    CHECK(near(step(1.6, true) * 1.6, step(1, true)) && near(step(1.6, false) * 1.6, step(1, false)));
+    CHECK(near(step(9, true) * 2, step(1, true)) && near(step(0.1, true), step(1, true) * 1.5) && step(0, true) == step(1, true));
+
+    // Every player settles in one place from either end (no spiral), better ones higher.
+    double above = 1.0;
+    for (const double loss : {0.01, 0.02, 0.04, 0.08, 0.15}) {
+        const double low = play(loss, -1.0).level, high = play(loss, 1.0).level;
+        CHECK(std::fabs(low - high) < 0.03 && low < above - 0.03 && std::fabs(low) < 0.9);
+        CHECK(std::fabs(low - play(loss, 0.0, false).level) < 0.1);  // The crowd's rule barely moves it.
+        std::printf("loses %2.0f%% an enemy: settles at %+.2f\n", 100 * loss, low);
+        above = low;
+    }
+    // But the enemies that it adds do not hurry it up.
+    CHECK(play(0.02, 0.0).fights >= play(0.02, 0.0, false).fights);
 
     // Better play settles higher; a tougher style asks for less to rise, a relaxed one eases sooner.
     const double strong = settles(Style::Balanced, 12, 0.25), weak = settles(Style::Balanced, 1, 0.5);
