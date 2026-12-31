@@ -18,7 +18,10 @@
 #include "relief.h"
 
 #if defined(_WIN32)
+#define NOMINMAX
 #include <windows.h>
+#undef near
+#undef far
 static void* open_library(const char* p) { return (void*)LoadLibraryA(p); }
 static void* symbol(void* l, const char* n) { return (void*)GetProcAddress((HMODULE)l, n); }
 #else
