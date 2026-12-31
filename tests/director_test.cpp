@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The director alone: which way each event moves it, its limits, and what it answers.
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+#include "director.h"
+#include "pacer.h"
+#include "relief.h"
+#include "ranks.h"
+
+#define CHECK(c) \
+    do { if (!(c)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); std::exit(1); } } while (0)
+
+using namespace dds;
+
+static bool near(double a, double b) { return std::fabs(a - b) < 1e-6; }
+
+// Where a player ends up who loses `loss` of their health every `kills` kills.
+static double settles(Style style, int kills, double loss, Pace pace = Pace::Normal, int rounds = 300) {
+    Director d;
+    Settings s;
+    s.style = style;
+    s.pace = pace;
+    d.configure(s);
+    for (int i = 0; i < rounds; ++i) {
+        for (int k = 0; k < kills; ++k) d.killed();
+        d.hurt(loss);
+    }
+    return d.level();
+}
+
+int main() {
+    // The original game at the start.
+    Director d;
+    d.configure({});
+    Values v = d.values(1.0);
+    CHECK(v.enemy_damage == 1.0 && v.enemy_health == 1.0 && v.gun_damage == 1.0 && v.ammo_use == 1.0
+          && v.ammo_pickup == 1.0 && v.extra_enemies == 0.0 && v.fewer_enemies == 0.0);
+
+    // Good play: everything harder. Never past 1.
+    for (int i = 0; i < 5000; ++i) d.killed();
+    CHECK(d.level() > 0.95 && d.level() <= 1.0 && d.tier() == 2);
+    d.set_level(1.0);
+    v = d.values(1.0);
+    CHECK(near(v.enemy_damage, 2.0) && near(v.enemy_health, 1.6) && near(v.gun_damage, 0.8)
+          && near(v.ammo_use, 1.3) && near(v.ammo_pickup, 0.75) && near(v.extra_enemies, 1.5)
+          && v.fewer_enemies == 0.0);
+
+    // Deaths: everything easier. Never past -1.
+    for (int i = 0; i < 50; ++i) d.died();
+    CHECK(d.level() < -0.95 && d.level() >= -1.0 && d.tier() == -2);
+    d.set_level(-1.0);
+    v = d.values(1.0);
+    CHECK(near(v.enemy_damage, 0.5) && near(v.enemy_health, 0.75) && near(v.gun_damage, 1.35)
+          && near(v.ammo_use, 0.6) && near(v.ammo_pickup, 1.75) && v.extra_enemies == 0.0
+          && near(v.fewer_enemies, 0.4));
+
+    // A second death soon after counts more than the first.
+    Director once;
+    once.configure({});
+    once.died();
+    const double first = -once.level();
+    once.set_level(0.0);
+    once.died();
+    CHECK(-once.level() > first);
+
+    // Better play settles higher; a tougher style asks for less to rise, a relaxed one eases sooner.
+    const double strong = settles(Style::Balanced, 12, 0.25), weak = settles(Style::Balanced, 1, 0.5);
+    CHECK(strong > 0.2 && weak < -0.2);
+    CHECK(settles(Style::Relaxed, 4, 0.4) < settles(Style::Balanced, 4, 0.4));
+    CHECK(settles(Style::Balanced, 4, 0.4) < settles(Style::Tough, 4, 0.4));
+    CHECK(settles(Style::Balanced, 12, 0.25, Pace::Slow, 2) < settles(Style::Balanced, 12, 0.25, Pace::Fast, 2));
+
+    // The limits and the switches.
+    Settings s;
+    s.allow_harder = false;
+    s.gun_power = s.ammo = s.enemy_count = s.enemy_strength = false;
+    d.configure(s);
+    for (int i = 0; i < 500; ++i) d.killed();
+    CHECK(d.level() == 0.0);
+    d.set_level(-1.0);
+    v = d.values(0.0);
+    CHECK(v.enemy_damage == 1.0 && v.enemy_health == 1.0 && v.gun_damage == 1.0 && v.ammo_use == 1.0
+          && v.ammo_pickup == 1.0 && v.fewer_enemies == 0.0);
+    s = {};
+    s.allow_easier = false;
+    d.configure(s);
+    d.died();
+    CHECK(d.level() == 0.0);
+
+    // Nearly out of ammo: pickups give more even at the original difficulty.
+    CHECK(near(d.values(0.0).ammo_pickup, 1.5) && d.values(0.3).ammo_pickup == 1.0);
+
+    // Held: nothing moves it, not even past what is allowed, and the player's own level waits.
+    s = {};
+    d.configure(s);
+    d.set_level(0.3);
+    s.fixed = true;
+    s.fixed_level = 1.0;
+    s.allow_harder = false;
+    d.configure(s);
+    for (int i = 0; i < 20; ++i) { d.died(); d.hurt(1.0); }
+    CHECK(d.level() == 1.0 && d.tier() == 2 && near(d.values(1.0).enemy_damage, 2.0));
+    s.fixed_level = -1.0;
+    d.configure(s);
+    for (int i = 0; i < 99; ++i) d.killed();
+    CHECK(d.level() == -1.0 && d.tier() == -2);
+    s.fixed = false;
+    s.allow_harder = true;
+    d.configure(s);
+    CHECK(d.level() == d.own_level());
+
+    // How the player does shows while a level is held, which stays, as does their own.
+    s = {};
+    s.fixed = true;
+    s.fixed_level = 1.0;
+    d = {};
+    d.configure(s);
+    for (int i = 0; i < 30; ++i) d.died();
+    CHECK(d.form() < -0.9 && d.level() == 1.0 && d.own_level() == 0.0);
+    d.configure(s);
+    CHECK(d.form() < -0.9);  // New settings do not forget it.
+
+    // Every rank is reached, up and down, and none flickers at its edge.
+    int rank = rank_for(-1.0, -1), seen = 1;
+    CHECK(rank == 0 && rank_for(0.0, -1) == kRankCount / 2 && rank_for(1.0, -1) == kRankCount - 1);
+    for (double f = -1.0; f <= 1.0; f += 0.01) {
+        const int next = rank_for(f, rank);
+        CHECK(next == rank || next == rank + 1);
+        seen += next != rank;
+        rank = next;
+    }
+    CHECK(seen == kRankCount && rank_for(-1.0, rank) == 0);
+    CHECK(rank_for(0.16, 3) == 3 && rank_for(0.14, 4) == 4 && rank_for(0.1, 4) == 3);
+
+    // A tier does not flicker around its edge.
+    d.configure({});
+    d.set_level(0.0);
+    d.tier();
+    d.set_level(0.26);
+    CHECK(d.tier() == 1);
+    d.set_level(0.19);
+    CHECK(d.tier() == 1);
+    d.set_level(0.1);
+    CHECK(d.tier() == 0);
+
+    // Kept with a save and back; other bytes refused.
+    for (const double level : {-1.0, -0.1234, 0.0, 0.5, 1.0}) {
+        double back = 9.0;
+        CHECK(decode_level(encode_level(level), back) && near(back, level));
+    }
+    double back = 9.0;
+    CHECK(!decode_level({}, back) && !decode_level({2, 0, 0}, back) && back == 9.0);
+
+    // Fractions carry over.
+    Accumulator a;
+    CHECK(a.take(0.5) == 0 && a.take(0.5) == 1 && a.take(1.5) == 1 && a.take(1.5) == 2);
+    std::puts("ok");
+    // The waves: a build-up, a wave, a rest.
+    {
+        using P = Pacer;
+        CHECK(P::size(-1, 1) == 0 && P::size(0, 1) == 3 && P::size(1, 1) == 7 && P::size(1, 2) == 10);
+        CHECK(P::build_up(-1, 1) > P::build_up(0, 1) && P::build_up(0, 1) > P::build_up(1, 1));
+        P p;
+        P::Now now;
+        now.ready = true;
+        const auto run = [&] (double seconds) {
+            int came = 0;
+            for (double t = 0; t < seconds; t += 0.1) if (p.step(0.1, now)) { p.came(); ++came; }
+            return came;
+        };
+        CHECK(run(85) == 0 && run(10) == 3 && p.phase() == P::Phase::Rest);  // All gone at once.
+        CHECK(run(100) == 0 && run(15) == 3);
+        p.reset();
+        p.hurt(1.0);
+        CHECK(run(89) == 0);
+        p.hurt(0.6);  // In the thick of it: it waits, then comes.
+        CHECK(run(3) == 0 && run(10) == 3);
+        p.reset();
+        now.alive = 3;
+        CHECK(run(95) == 3 && p.phase() == P::Phase::Wave && run(20) == 0);
+        CHECK(run(30) == 0 && p.phase() == P::Phase::Rest);
+        now.alive = 0;
+        now.level = -1;
+        p.reset();
+        CHECK(run(500) == 0);
+        p.ask();
+        CHECK(run(5) == 3);
+        now.ready = false;
+        p.reset();
+        now.level = 1;
+        CHECK(run(200) == 0);
+        now.ready = true;
+        CHECK(p.step(0.1, now));
+        p.nobody();
+        CHECK(p.phase() == P::Phase::Rest);
+    }
+    // Drops and specials.
+    CHECK(drop_rate(0.8, kHealthFrom, kHealthMost, 2) == 0 && drop_rate(0, kHealthFrom, kHealthMost, 1) == kHealthMost);
+    CHECK(drop_ease(-1, 1) == 2 && drop_ease(0, 1) == 1 && drop_ease(1, 1) == 0.5 && drop_rate(0, 1, 1, 9) == 1);
+    CHECK(orbs(4) == 1 && orbs(50) == 4 && orbs(200) == 5);
+    CHECK(special_for(-1, 1, 1, 0, 0) == -1 && special_for(-1, 0.3, 1, 0.1, 0) == kCourier);
+    CHECK(special_for(1, 1, 1, 0.7, 0) == kBrute && special_for(1, 1, 1, 0.7, 0.5) == kBerserker && special_for(1, 1, 1, 0.8, 0) == -1);
+}

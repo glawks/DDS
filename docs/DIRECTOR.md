@@ -1,0 +1,218 @@
+# How the director works
+
+A guide for someone (or some model) reviewing this mod with no other background. It describes
+0.7.1. Where this text and the code differ, the code is right.
+
+## The short version
+
+This is a native C++17 mod for *Ratchet & Clank 2: Going Commando* running on OpenRAC, which loads it
+as a library and lets it hook game functions and read or write the game's memory. The goal is a
+director in the spirit of *Left 4 Dead 2*: it watches how the player is doing and changes the enemies,
+the guns, the ammo and the pacing to match.
+
+There are two loops, both running all the time:
+
+1. **The level** (slow, minutes): one number from -1 (easiest) to +1 (hardest). 0 is the original game.
+   It says how hard things are.
+2. **The pacer** (fast, seconds): a build-up, a wave, a rest. It says when enemies are sent.
+
+Everything else reads one or both of them.
+
+```
+ kills, damage taken, deaths
+        |                    \
+        v                     v
+   Director (level)       Pacer (tension, phase) <--- level, health
+        |                     |
+        |                     v
+        |                  waves ----> special enemies (chance by level and need)
+        v
+   damage, enemy health, gun power, ammo, enemy counts, arena rounds, drop rate
+```
+
+## Where things are
+
+| File | What is in it | Touches the game? |
+|---|---|---|
+| `src/director.h/.cpp` | The level, and the multipliers it gives | No |
+| `src/pacer.h/.cpp` | Build-up, wave, rest | No |
+| `src/relief.h` | Drop rates, and the special enemies' numbers | No |
+| `src/ranks.h` | The rank names shown to the player | No |
+| `src/arena.h` | Arena round tables and the rule for their counts | No |
+| `src/health_bar.h` | The special enemies' health bar | Draws only |
+| `src/game.h` | Game addresses, record layouts, class lists | Data only |
+| `src/mod.cpp` | Hooks, copies, spawning, drops, menu, overlay | Yes, all of it |
+
+The tuning numbers are constants at the top of the files named here. `openrac-mod.json` has the
+player's settings.
+
+## Loop 1: the level
+
+`Director` in `src/director.cpp`. Only three things move it:
+
+| Event | Step | Notes |
+|---|---|---|
+| An enemy dies | +0.012 | +0.018 from the 6th kill in a row without being hit |
+| Damage taken | -0.15 x share of full health lost | Counted after the mod's own scaling |
+| Death | -0.20 | -0.08 more for each recent death, up to three. 15 clean kills clear the count |
+
+Then:
+
+- **Room**: a step toward an end is multiplied by the distance left to it (`1 - level` going up from
+  above 0), so the ends are approached slowly and left quickly.
+- **Challenge** (Relaxed, Balanced, Tough) multiplies the two negative rows by 1.5, 1 or 0.6.
+- **Adapts** (Slowly, Normally, Quickly) multiplies every step by 0.5, 1 or 2.
+
+So near 0 at default settings, a full bar of health costs about 12 ordinary kills, or 8 clean ones, and
+a death, with the bar that led to it, about 29 ordinary kills.
+
+There is no decay over time: the level only moves on these events. It is kept with the save.
+
+The player can also hold a fixed level from OpenRAC's menu. The level they had earned waits unchanged
+meanwhile. A second number, `form`, keeps following their play even then, and picks the rank shown on
+screen (seven, from "Wittle Lombax Baby" to "Planet-Slaying Psycho").
+
+### What the level changes
+
+Multipliers are geometric: `end ^ (|level| x strength)`, so they are 1 at level 0 and reach the listed
+value at the ends with **Strength** at 1 (it can be 0.25 to 2).
+
+| | Level -1 | Level +1 | How it is done |
+|---|---|---|---|
+| Damage enemies do | x0.5 | x2 | Hook on the hero taking damage |
+| Enemy health | x0.75 | x1.6 | Hits on enemies are divided by it; the health itself is not touched |
+| Gun damage | x1.35 | x0.8 | The same hook, for gun hits only (never the wrench) |
+| Ammo per shot | x0.6 | x1.3 | Hook on taking ammo; fractions carry over |
+| Ammo from pickups | x1.75 | x0.75 | Up to half as much again under 25% total ammo, at any level |
+| Extra enemies | none | 1.5 copies each on average | At level load and respawn only |
+| Enemies left out | 40% | none | At level load and respawn only; a squad always keeps one |
+| A lone enemy that can't be copied | none | x2 health on top | Makes up for not getting copies |
+
+Enemy health and gun damage multiply: at level +1 an enemy takes 2 times as many gun hits to kill
+(1.6 / 0.8).
+
+Arena rounds in the two arenas follow the same extra and left-out rates, by editing the game's table of
+counts. The round being fought is never edited.
+
+## Loop 2: the pacer
+
+`Pacer` in `src/pacer.cpp`.
+
+**Build-up.** Seconds of play before a wave: 150 at level -1, 90 at 0, 45 at +1, evenly between. The
+**Waves** setting scales that. A wave that is due still waits while:
+
+- the level is -0.6 or lower (no waves at all),
+- the player has under 35% health,
+- tension is 0.7 or more, or
+- nobody can be sent: no held enemy near, an arena challenge, a ship level, or playing as Clank.
+
+**Tension** is 0 to 1. Losing a full bar of health adds 1.5, a kill adds 0.06, and it drains by 0.05 a
+second. It only delays a wave's start. It does not stop one that has begun.
+
+**Wave.** Size is `round(3 + 4 x level x strength)`, from 1 to 10. Enemies come 0.6 s apart. It ends
+when a quarter or fewer of those sent are left, or after 45 s.
+
+**Rest.** 20 s, then the next build-up starts.
+
+### Where wave enemies come from
+
+No OpenRAC call known to us makes a live enemy in the middle of a level. The way round it:
+
+1. As the level loads (or the player respawns), the mod makes up to two spare copies of each enemy
+   that can be copied, 48 at most.
+2. It holds them out of the game: not run, not drawn, no collision, not a target.
+3. For a wave it picks held enemies whose original stands within 35 units of the player and at about
+   the same height, moves them to a spot 9 to 18 units away, rewrites the home positions kept in their
+   data, and lets them go.
+
+A spot needs a floor and a clear path to the player. The first half of the tries for each enemy must be
+outside the camera's view; after that any valid spot will do. The search is spread over ticks.
+
+So a wave is always made of the kinds of enemy already around, and a cleared or empty area can run
+out: held enemies come back only at the next load or respawn.
+
+## Special enemies
+
+At most one a wave, always the first to arrive. `special_for` in `src/relief.h` decides with one roll:
+
+- If the player is needy (under 50% health or under 40% ammo), a 40% chance of the Runaway Vendor.
+- Otherwise, above level -0.2, a chance of `0.35 + 0.4 x level`: 40% Bodyguard, 40% Intern, 20% Vendor.
+
+| | Health | Its hits | Size | Bolts | Always drops |
+|---|---|---|---|---|---|
+| Overpaid Bodyguard | x3 | x1.5 | x1.3 | x3 | 1 ammo, 1 health if hurt |
+| Caffeinated Intern | x0.7 | x2 | x0.8 | x2 | 1 ammo, 1 health if hurt |
+| Runaway Vendor | x2 | x1 | x1.1 | x5 | 3 ammo, 2 health if hurt |
+
+These stack with the level's multipliers. They are the same enemies with other numbers, a glow and a
+health bar: they have no new behaviour. The "hits" column edits damage fields in the enemy's data whose
+meaning is partly a guess of the decompilation, so some kinds of enemy may ignore it.
+
+## Drops
+
+Each enemy killed within 40 units may drop health and ammo, by need:
+
+```
+rate = most x (from - have) / from x ease        (0 when have >= from; at most 1 a kill)
+ease = 2 ^ -(level x strength)                   (exponent held within 1.5 either way)
+```
+
+| | `from` | `most` | One drop |
+|---|---|---|---|
+| Health | 75% | 0.6 | 8% of full health, 1 to 5 orbs |
+| Ammo | 60%, averaged over the guns owned | 0.6 | One pickup, for a gun picked by how empty it is |
+
+Rates add up in an accumulator instead of being rolled, so a rate of 0.5 is every second kill. The RYNO
+II never gets ammo this way. Nothing drops in arena challenges with a clock or counted shots.
+
+## Limits of the platform
+
+- Enemy numbers can only change at level load or respawn, apart from the held copies above.
+- OpenRAC refuses to copy enemies that a script, door, wave or arena counts, and bosses, turrets and
+  spawners. Their number can't change.
+- By default only enemies whose copies were tested by the authors of the NG++ mod are copied.
+- An arena round ends only when exactly the listed number has come, so its counts can't go past the
+  fighters that the arena holds.
+- Ship levels are left alone.
+
+## What has been checked
+
+- **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers and
+  the ranks.
+- **Only in tests against a pretend game** (`tests/load_test.cpp`): waves, arena rounds, special enemies,
+  the health bar and drops.
+- **Open:** random lag spikes were seen with 0.5.1. The cause is not known, and it may not be this mod.
+
+No tuning number has come from measured play. They are first guesses.
+
+## Weak points worth a second opinion
+
+1. **Kills are the only thing that raises the level.** More enemies at a high level mean more kills,
+   which raise it further; fewer at a low level mean a slower way back up. Damage taken pushes the other
+   way, but nothing measures how the two balance. Should a kill count by the enemy's share of the area,
+   its toughness, or the time it took?
+2. **Skill is read narrowly.** Accuracy, time to kill, weapon choice, near misses, dodging and
+   avoiding fights are not seen. A careful, slow player and a reckless fast one can look the same.
+3. **The upgrade curve is not seen.** Weapon levels, armour and maximum health grow over the game and
+   are only felt through kills and damage.
+4. **A lot moves at once.** At a high level enemies hit harder, live longer, are more numerous and the
+   guns are weaker, together. Would fewer changes, or ones brought in one after another, feel better?
+5. **Tension is simple.** It ignores how many enemies are close, how low ammo is and how long the fight
+   has lasted. L4D2's director also has a peak phase it holds, then a relax phase that lasts until the
+   players have moved on. This one's rest is a fixed 20 s.
+6. **Waves ignore progress.** They are timed, with no idea of how far through the level the player is,
+   or whether they are backtracking or standing still.
+7. **Help can be farmed.** Drops follow need, so staying at low health near easy enemies pays.
+8. **Special enemies are only numbers.** What behaviour could be added without new models or animations?
+
+When proposing a change, it helps to say which file and constant it touches, whether it can stay in the
+parts that need no game memory, and how the player would notice it.
+
+## Building and testing
+
+See the README. The tests need no game and no game files:
+
+```sh
+python3 tools/fetch_sdk.py
+cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build
+```

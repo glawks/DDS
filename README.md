@@ -1,0 +1,148 @@
+# Dynamic Difficulty System
+
+An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1.01, USA v2.00 and
+PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
+Needs an OpenRAC with mod interface 1.27 or later.
+
+**0.7.1 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
+working in the real game. The waves, special enemies, drops and arena rounds are new, and tested against a pretend game
+only.
+
+[How the director works](docs/DIRECTOR.md) explains the whole system, its numbers and its weak points, for
+anyone reviewing or changing it.
+
+## How it reads you
+
+The difficulty runs from -1 (easiest) to +1 (hardest) and starts at 0, the original game.
+
+- Each enemy killed raises it a little, half as much again after 6 kills without being hit.
+- Losing health lowers it, by the share of your full health lost.
+- Dying lowers it a lot, and dying again soon after lowers it more.
+
+It is kept with your save. Ship levels are left alone.
+
+## Your rank
+
+The game tells you on screen how you are doing: a message when you start and each time your rank
+changes, and with **Your rank: Always** its name in the corner too. From worst to best:
+
+Wittle Lombax Baby, Crate Botherer, Clank's Backpack, Weekend Commando, Trigger-Happy Hotshot,
+Megacorp's Best Customer, Planet-Slaying Psycho.
+
+It follows how you play even while you hold one difficulty. The names are in `src/ranks.h`.
+
+## Choosing a difficulty yourself
+
+OpenRAC's menu over the game has a **Dynamic Difficulty** tab. **Difficulty** there is **Adapts to
+you**, or one held from Very easy to Very hard whatever you do: through deaths, levels, saves and
+restarts, until you change it. Very hard is the most the mod does at your **Strength**. Damage,
+health and ammo change at once; enemy numbers at the next level load or respawn, so choose it at the
+title screen, before loading, to have them from the start. The difficulty you had earned waits, and
+comes back with **Adapts to you**.
+
+## What it changes
+
+| | Easiest | Hardest |
+|---|---|---|
+| Damage enemies do | x0.5 | x2 |
+| Enemy health | x0.75 | x1.6 |
+| Gun damage (not the wrench) | x1.35 | x0.8 |
+| Ammo per shot | x0.6 | x1.3 |
+| Ammo from pickups | x1.75 | x0.75 |
+| Enemies | up to 40% fewer | about 1.5 extra each |
+| Health of a lone enemy that can't be copied | same as the rest | x2 on top |
+
+Under a quarter of your total ammo, pickups give up to half as much again, whatever the difficulty.
+
+These numbers are set when a level loads and when you respawn. With
+**Which enemies** on **Tested only**, that is the enemies whose copies NG++'s authors tested. **All
+possible** adds every other enemy OpenRAC allows: one extra each at most, and none for those whose
+copies failed NG++'s tests, which can only be left out.
+
+## Waves
+
+While you play, groups of enemies turn up near you, paced like Left 4 Dead 2's director: a build-up, a
+wave, a rest.
+
+| | Easing off | Middle | Hardest |
+|---|---|---|---|
+| Play before a wave | none come | 90 s | 45 s |
+| Enemies in it, at Strength 1 | none | 3 | 7 (10 at most, at Strength 2) |
+
+A wave waits while you are nearly dead or in the thick of a fight, and none comes in an arena
+challenge, on ship levels or while you play as Clank. The enemies are copies made as the level loads,
+held out of the game until they are needed: up to two of each enemy and 48 in a level, and new ones
+at each load or respawn. Only those whose own ground is within 35 units of you come, 9 to 18 units
+from you, over open floor and behind the camera where there is room.
+
+**Waves** sets how often, or Off. **Send a wave** in the mod's tab of OpenRAC's menu brings one at
+once. The log tells where each enemy came and what it did in its first ten seconds. The pacing is at
+the top of `src/pacer.cpp`, the distances at the top of `src/mod.cpp`.
+
+## Special enemies
+
+Some waves bring one glowing enemy, announced on screen: about one in three in the middle, three in
+four at the hardest. When you are low on health or ammo, the one with supplies turns up more.
+
+| | Health | Its hits | Size | Bolts | Drops |
+|---|---|---|---|---|---|
+| Overpaid Bodyguard (red) | x3 | x1.5 | x1.3 | x3 | ammo, and nanotech if you are hurt |
+| Caffeinated Intern (purple) | x0.7 | x2 | x0.8 | x2 | the same |
+| Runaway Vendor (gold) | x2 | x1 | x1.1 | x5 | three lots of ammo, two of nanotech |
+
+While one is near, its name and health show in a bar at the top of the screen: the one you hit last,
+if there are more. An enemy whose health can't be read shows its name alone. The look is in
+`src/health_bar.h`.
+
+These come on top of the difficulty. **Send a special enemy** in OpenRAC's menu brings each in turn.
+The names and numbers are in `src/relief.h`.
+
+## Health and ammo drops
+
+Enemies drop nanotech once you are under 75% health, and ammo once your guns are under 60% on average:
+the lower, the more often. Twice as often at the easiest, half as often at the hardest. Ammo is
+mostly for your emptiest guns, never for the RYNO II. Nothing drops in arena challenges on a clock or
+with counted shots. The log tells what dropped and why.
+
+## Arena rounds
+
+The rounds of the Maktar and Joba arenas follow the difficulty too, except the one being fought. A
+kind of enemy never goes past the number the arena keeps of it, so rounds that were full already do
+not grow. Challenges on a clock or with counted shots, and Joba's cage matches, are left alone.
+
+## Lone enemies
+
+An ordinary enemy that stands alone and can't be copied, because a script uses it or there is no clear
+spot beside it, gets more health as the game gets harder. The log names each one.
+
+The number of these never changes, because OpenRAC refuses to copy them:
+
+- enemies a wave, an arena, a door or a script counts or names
+- bosses, turrets and spawners
+- Tabora's and Grelbin's creatures that drop crystals and moonstones, Grelbin's Y.E.T.I.s, and the
+  riders on Siberius's cart
+
+The game's log has a line for each level loaded with how many enemies are in each group.
+
+## Settings
+
+**Challenge**, **Adapts** and **Strength** set how it follows you, **Can get easier** and **Can get
+harder** hold it to one side, and each change has its own switch. **Difficulty details: Live numbers**
+prints every value while you play.
+
+It stacks with NG++ and Difficulty if they are on. It does not work in multiplayer parties.
+
+## Building
+
+```sh
+python3 tools/fetch_sdk.py
+cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build
+python3 .sdk/openrac-mod-sdk-*/tools/package_mod.py build/package/dynamic_difficulty -o dist
+```
+
+The numbers to tune are at the top of `src/director.cpp`.
+
+## Credits and license
+
+GPL-3.0-or-later. The game addresses, the list of enemies safe to copy and the ammo rule come from
+OpenRAC's [NG++ and Difficulty](https://git.openrac.dev/OpenRAC/openrac-mods) mods.

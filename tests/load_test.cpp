@@ -1,0 +1,838 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The library as OpenRAC loads it, against a pretend host and game memory on each disc: it takes
+// its five hook points, and each does to the game what the director says. Not the real game.
+// Run with the library's path.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "arena.h"
+#include "game.h"
+#include "openrac/openrac_mod.h"
+#include "relief.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+static void* open_library(const char* p) { return (void*)LoadLibraryA(p); }
+static void* symbol(void* l, const char* n) { return (void*)GetProcAddress((HMODULE)l, n); }
+#else
+#include <dlfcn.h>
+static void* open_library(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
+static void* symbol(void* l, const char* n) { return dlsym(l, n); }
+#endif
+
+#define CHECK(c) \
+    do { if (!(c)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); std::exit(1); } } while (0)
+
+using namespace dds;
+
+namespace {
+
+constexpr std::uint32_t kMemory = 0x00800000u;
+constexpr std::uint32_t kEnemyInfo = 0x500000u, kCrateInfo = 0x500100u, kMobys = 0x600000u;
+constexpr std::uint32_t kCrate = 0x700000u, kHeroAt = 0x700100u, kShot = 0x700200u, kRequest = 0x700300u;
+constexpr int kEnemies = 10, kGun = 22, kRow = 7;
+
+std::uint8_t* g_mem;
+const Disc* g_disc;
+int g_level = 1, g_phase = OPENRAC_PLAY_PLAYING;
+std::string g_reach = "tested", g_difficulty = "adapt";
+std::string g_failed, g_notice, g_display = "changes", g_rank = "changes", g_waves = "off";
+std::map<std::string, void*> g_hooks;
+std::vector<std::uint8_t> g_save;
+openrac_frame_fn g_frame, g_on_save;
+void *g_frame_user, *g_save_user;
+int g_copies, g_kills, g_pool_free, g_untested = 9999, g_untested_copies;
+int g_far = -1, g_walled = -1;  // One the level puts far from the rest; one with no spot for a copy.
+
+template <class T> T get(std::uint32_t a) { T v; std::memcpy(&v, g_mem + a, sizeof v); return v; }
+template <class T> void put(std::uint32_t a, T v) { std::memcpy(g_mem + a, &v, sizeof v); }
+
+// The game's own functions.
+std::int32_t g_damage;
+float g_hit;
+int g_rounds;
+void game_take_damage(std::int32_t n) {
+    g_damage = n;
+    put<std::int32_t>(g_disc->hero + kHeroHealth, get<std::int32_t>(g_disc->hero + kHeroHealth) - n);
+}
+void game_post_hit(std::uint32_t, std::uint32_t r) { g_hit = get<float>(r + kHitDamage); }
+std::int32_t game_take_ammo(std::int32_t, std::int32_t n) { g_rounds = n; return 1; }
+void game_record_death(std::uint32_t, std::int32_t, std::int32_t) {}
+std::int32_t game_level_load(std::int32_t, std::int32_t) { return 77; }
+
+int host_hook(openrac_mod*, const char* id, const char* signature, void* replacement, void** original) {
+    static const std::map<std::string, std::pair<const char*, void*>> kGame = {
+        {"rac2.player.take_damage", {"void(i32)", (void*)game_take_damage}},
+        {"rac2.combat.post_hit", {"void(u32,u32)", (void*)game_post_hit}},
+        {"rac2.weapon.take_ammo", {"i32(i32,i32)", (void*)game_take_ammo}},
+        {"rac2.moby.record_death", {"void(u32,i32,i32)", (void*)game_record_death}},
+        {"rac2.level.load", {"i32(i32,i32)", (void*)game_level_load}},
+    };
+    const auto it = kGame.find(id);
+    if (it == kGame.end() || std::strcmp(it->second.first, signature) != 0) return OPENRAC_HOOK_UNKNOWN;
+    g_hooks[id] = replacement;
+    *original = it->second.second;
+    return OPENRAC_HOOK_OK;
+}
+
+void host_log(openrac_mod*, int, const char* t) { std::printf("  %s\n", t); }
+void host_fail(openrac_mod*, const char* t) { g_failed = t; }
+bool g_drops_on, g_specials_on;
+int s_bool(openrac_mod*, const char* k) { return !std::strcmp(k, "drops") ? g_drops_on : !std::strcmp(k, "specials") ? g_specials_on : 1; }
+std::int64_t s_int(openrac_mod*, const char*) { return 0; }
+double s_float(openrac_mod*, const char*) { return 1.0; }
+const char* s_string(openrac_mod*, const char* key) {
+    return !std::strcmp(key, "waves") ? g_waves.c_str() : !std::strcmp(key, "rank") ? g_rank.c_str() : !std::strcmp(key, "display") ? g_display.c_str() : !std::strcmp(key, "difficulty") ? g_difficulty.c_str() : !std::strcmp(key, "enemy_reach") ? g_reach.c_str() : !std::strcmp(key, "style") ? "balanced" : "normal";
+}
+int host_on_frame(openrac_mod*, openrac_frame_fn f, void* u) { g_frame = f; g_frame_user = u; return 0; }
+// The overlay: what is drawn over the game, all of it on the picture.
+openrac_overlay_fn g_draw;
+std::string g_drawn;
+int host_on_overlay(openrac_mod*, openrac_overlay_fn f, void*) { g_draw = f; return OPENRAC_HOOK_OK; }
+float text_width(void*, float h, const char* t) { return 0.6f * h * (float)std::strlen(t); }
+void draw_text(void*, float x, float y, float h, std::uint32_t, const char* t) {
+    CHECK(x >= 0 && y >= 0 && y + h <= 448 && x + text_width(nullptr, h, t) <= 512);
+    g_drawn += std::string(t) + "|";
+}
+float g_trail_at, g_trail_wide;  // What the last hit took, in the health bar.
+int g_rects;
+void draw_rect(void*, float x, float y, float w, float h, std::uint32_t rgba) {
+    CHECK(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 512 && y + h <= 448);
+    ++g_rects;
+    if (rgba >> 8 == 0xFFF4D0) g_trail_at = x, g_trail_wide = w;
+}
+std::string drawn() {
+    g_rects = 0;
+    g_trail_at = g_trail_wide = 0;
+    openrac_overlay o{};
+    o.size = sizeof o;
+    o.text = draw_text;
+    o.rect = draw_rect;
+    o.text_width = text_width;
+    g_drawn.clear();
+    g_draw(nullptr, &o);
+    return g_drawn;
+}
+bool shows(const char* text) { return drawn().find(text) != std::string::npos; }
+openrac_tick_boundary_fn g_tick;
+void* g_tick_user;
+std::vector<std::string> g_choices;
+int g_choice = -1, g_pressed, g_asked, g_asked_special;
+int host_on_tick(openrac_mod*, openrac_tick_boundary_fn f, void* u) { g_tick = f; g_tick_user = u; return OPENRAC_HOOK_OK; }
+int host_menu(openrac_mod*, const char*, const openrac_developer_menu_item* i, std::uint32_t n) { CHECK(n == 3 && i[0].action == 1 && i[1].action == 2 && i[2].action == 3); return OPENRAC_HOOK_OK; }
+std::uint32_t host_take(openrac_mod*) { if (g_asked_special > 0) { --g_asked_special; return 3u; } if (g_asked > 0) { --g_asked; return 2u; } return g_pressed > 0 ? (--g_pressed, 1u) : 0u; }
+int host_choice(openrac_mod*, std::uint32_t a, const char* const* v, std::uint32_t n, std::uint32_t i) {
+    CHECK(a == 1 && i < n);
+    g_choices.assign(v, v + n);
+    g_choice = (int)i;
+    return OPENRAC_HOOK_OK;
+}
+int host_value(openrac_mod*, std::uint32_t) { return g_choice; }
+int host_set_string(openrac_mod*, const char* key, const char* v) { CHECK(!std::strcmp(key, "difficulty")); g_difficulty = v; return OPENRAC_HOOK_OK; }
+void press(int index) { g_choice = index; ++g_pressed; g_tick(g_tick_user, 0); }
+openrac_frame_fn g_settings;
+void* g_settings_user;
+int host_on_settings(openrac_mod*, openrac_frame_fn f, void* u) { g_settings = f; g_settings_user = u; return OPENRAC_HOOK_OK; }
+int host_on_save(openrac_mod*, openrac_frame_fn f, void* u) { g_on_save = f; g_save_user = u; return OPENRAC_HOOK_OK; }
+int host_save_set(openrac_mod*, const void* b, std::uint32_t n) {
+    g_save.assign((const std::uint8_t*)b, (const std::uint8_t*)b + n);
+    return OPENRAC_HOOK_OK;
+}
+std::uint32_t host_save_get(openrac_mod*, void* out, std::uint32_t n) {
+    if (out && n >= g_save.size() && !g_save.empty()) std::memcpy(out, g_save.data(), g_save.size());
+    return (std::uint32_t)g_save.size();
+}
+int host_play_status(openrac_play_status* s) { s->phase = g_phase; s->level = g_level; return OPENRAC_HOOK_OK; }
+int host_notice(openrac_mod*, const char* t) { g_notice = t ? t : ""; return OPENRAC_HOOK_OK; }
+openrac_gaddr identity(openrac_gaddr a) { return a; }
+openrac_gaddr identity_level(int, openrac_gaddr a) { return a; }
+int loaded_level() { return g_level; }
+// Mobys the enemies made as the level loaded, listed from slot kParts on when g_armed: each enemy's
+// gun, which its data names (the gun of slot 2 has a light of its own), and a banner slots 4 and 6
+// share.
+constexpr int kParts = 20, kLight = kParts + kEnemies, kBanner = kLight + 1;
+bool g_armed;
+std::vector<int> g_killed;
+std::uint32_t moby_address(int slot) { return kMobys + (std::uint32_t)slot * kMobyBytes; }
+void arm() {
+    for (int slot = 0; slot <= kBanner; ++slot) put<std::uint32_t>(moby_address(slot) + kMobyPvars, 0x680000u + slot * 0x100u);
+    for (int i = 0; i < kEnemies; ++i) put<std::uint32_t>(0x680000u + i * 0x100u + 0x70u, moby_address(kParts + i));
+    put<std::uint32_t>(moby_address(kLight) + kMobyParent, moby_address(kParts + 2));
+    for (int i : {4, 6}) put<std::uint32_t>(0x680000u + i * 0x100u + 0x74u, moby_address(kBanner));
+}
+// A world for the waves: a flat floor of kind 1, of kind 9 past x = g_shore, and a wall at y = g_wall.
+bool g_world;
+float g_shore = 1e9f, g_wall = 1e9f;
+int g_lines, g_settled;
+std::vector<int> g_copy_slots;
+int host_line(const float a[3], const float b[3], std::uint32_t, std::int32_t, openrac_line_hit* out) {
+    ++g_lines;
+    if (a[2] > 0 && b[2] <= 0) {
+        out->hit = 1;
+        out->point[0] = a[0]; out->point[1] = a[1]; out->point[2] = 0;
+        out->normal[2] = 1;
+        out->surface = a[0] > g_shore ? 9 : 1;
+    } else if ((a[1] < g_wall) != (b[1] < g_wall)) {
+        out->hit = 1;
+    }
+    return OPENRAC_HOOK_OK;
+}
+int host_camera(float out[3]) { out[0] = -6; out[1] = 0; out[2] = 3; return OPENRAC_HOOK_OK; }
+void game_settle(std::uint32_t) { ++g_settled; }
+// What the mod drops: the game's ammo pickups, and nanotech orbs, slots 900 on.
+std::vector<int> g_ammo_items;
+std::uint32_t g_ammo_at;
+std::uint32_t game_ammo(std::uint32_t place, std::int32_t item, std::int32_t rounds, std::int32_t extra) {
+    CHECK(rounds == -1 && extra == 0);
+    g_ammo_at = place;
+    g_ammo_items.push_back(item);
+    return 1;
+}
+int g_orbs, g_painted;
+std::uint32_t moby_address(int slot);
+int host_spawn(openrac_mod*, int oclass, const openrac_moby* pose) {
+    CHECK(oclass == 0x326 && pose->size == sizeof *pose && pose->position[2] > 0.5f);
+    const auto m = moby_address(900 + g_orbs);
+    put<std::uint32_t>(m + kMobyPvars, 0x6F0000u);
+    return 900 + g_orbs++;
+}
+int host_drive(openrac_mod*, int slot, int on) { CHECK(slot >= 900 && on == 0); return OPENRAC_HOOK_OK; }
+int host_paint(openrac_mod*, openrac_gaddr, std::uint32_t material, std::uint32_t) { CHECK(OPENRAC_MOBY_MATERIAL_KIND(material) == OPENRAC_MOBY_MATERIAL_ENERGY); ++g_painted; return OPENRAC_HOOK_OK; }
+void* host_function(const char* name) {
+    if (!std::strcmp(name, g_disc->spawn_ammo)) return (void*)game_ammo;
+    CHECK(!std::strcmp(name, g_disc->place_moby));
+    return (void*)game_settle;
+}
+int g_arena_scene;  // The arena's mobys too, of this level: the controller at slot 40, fighters after.
+void add_arena(openrac_moby* out, int max, int& count) {
+    if (g_arena_scene == 0) return;
+    const bool maktar = g_arena_scene == 2;
+    const auto add = [&] (int slot, int oclass) {
+        put<std::uint16_t>(moby_address(slot) + kMobyClass, (std::uint16_t)oclass);
+        if (count < max) { out[count] = {}; out[count].size = sizeof(openrac_moby); out[count].slot = slot; out[count].key = slot; out[count].oclass = oclass; }
+        ++count;
+    };
+    add(40, maktar ? 2905 : 3466);
+    for (int i = 0; i < 8; ++i) { put<std::uint8_t>(moby_address(41 + i) + kMobyGroup, 7); add(41 + i, maktar ? 0x9CA : 0xD98); }
+}
+int host_moby_list(openrac_moby* out, int max) {
+    for (int i = 0; i < kEnemies && i < max; ++i) {
+        out[i] = {};
+        out[i].size = sizeof(openrac_moby);
+        out[i].slot = i;
+        out[i].key = i;
+        out[i].position[0] = g_world ? 20.0f + i : i == g_far ? 100.0f : 1.0f * i;
+        out[i].oclass = i == 9 ? g_untested : 2466;  // The last is not in the table.
+    }
+    int count = kEnemies;
+    for (int slot = kParts; g_armed && slot <= kBanner; ++slot, ++count) {
+        if (count >= max) continue;
+        out[count] = {};
+        out[count].size = sizeof(openrac_moby);
+        out[count].slot = slot;
+        out[count].key = -1;
+        out[count].oclass = 2503;
+    }
+    for (int slot : g_copy_slots) {
+        if (get<std::uint8_t>(moby_address(slot) + kMobyState) >= kStateGone) continue;
+        if (count < max) {
+            out[count] = {};
+            out[count].size = sizeof(openrac_moby);
+            out[count].slot = slot;
+            out[count].key = -1;
+            out[count].oclass = get<std::uint16_t>(moby_address(slot) + kMobyClass);
+        }
+        ++count;
+    }
+    add_arena(out, max, count);
+    return count;
+}
+int host_copy_check(openrac_mod*, int slot) { return slot == 8 ? OPENRAC_COPY_SCRIPTED : OPENRAC_COPY_OK; }
+int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_walled) return OPENRAC_HOOK_UNKNOWN; g_untested_copies += slot == 9; --g_pool_free;
+    const int copy = 100 + g_copies++;
+    if (g_world) {  // A unit and a half beside its original, whose place its data still has; and its gun.
+        const int gun = 400 + copy;
+        for (int m : {copy, gun}) {
+            std::memcpy(g_mem + moby_address(m), g_mem + moby_address(slot), kMobyBytes);
+            put<float>(moby_address(m) + kMobyPosition + 4, get<float>(moby_address(slot) + kMobyPosition + 4) + 2.5f);
+            put<std::uint32_t>(moby_address(m) + kMobyPvars, 0x690000u + m * 0x80u);
+            std::memset(g_mem + 0x690000u + m * 0x80u, 0, 0x80);
+            g_copy_slots.push_back(m);
+        }
+        put<std::uint16_t>(moby_address(gun) + kMobyClass, 2503);
+        put<std::uint32_t>(moby_address(gun) + kMobyClassInfo, kCrateInfo);
+        std::memcpy(g_mem + 0x690000u + copy * 0x80u + 0x20u, g_mem + moby_address(slot) + kMobyPosition, 12);
+        put<float>(0x690000u + copy * 0x80u + 0x30u, 77.0f);  // Not a place near it.
+        put<std::uint32_t>(0x690000u + copy * 0x80u + 0x40u, moby_address(gun));
+    }
+    return copy;
+}
+int host_kill(openrac_mod*, int slot) { CHECK(slot != 8); g_killed.push_back(slot); g_kills += slot < kEnemies; return OPENRAC_HOOK_OK; }
+int host_pool(openrac_mod*, openrac_moby_pool* p) { p->free = g_pool_free; return OPENRAC_HOOK_OK; }
+int host_raise(openrac_mod*, int n) { return n; }
+
+void lay_game() {
+    std::memset(g_mem, 0, kMemory);
+    put<std::int16_t>(kEnemyInfo + kClassKind, kKindEnemy);
+    put<std::int16_t>(kCrateInfo + kClassKind, 2);
+    put<std::uint32_t>(g_disc->moby_table, kMobys);
+    for (int i = 0; i < kEnemies; ++i) {
+        put<std::uint32_t>(kMobys + i * kMobyBytes + kMobyClassInfo, kEnemyInfo);
+        put<std::uint8_t>(kMobys + i * kMobyBytes + kMobyGroup, 0xFF);
+    }
+    for (int i = 0; i < kEnemies; ++i) put<std::uint16_t>(kMobys + i * kMobyBytes + kMobyClass, i == 9 ? g_untested : 2466);
+    if (g_armed) arm();
+    g_killed.clear();
+    g_copy_slots.clear();
+    for (int i = 0; g_world && i < kEnemies; ++i) {
+        put<float>(moby_address(i) + kMobyPosition, 20.0f + i);
+        put<std::uint16_t>(moby_address(i) + kMobyFlags, 0x5430);
+        put<std::uint32_t>(moby_address(i) + kMobyCollision, 0x1234u);
+    }
+    put<std::uint32_t>(kCrate + kMobyClassInfo, kCrateInfo);
+    put<std::uint32_t>(kHeroAt + kMobyClassInfo, kEnemyInfo);
+    put<std::uint16_t>(kShot + kMobyClass, 1498);
+    put<std::uint32_t>(g_disc->hero + kHeroMoby, kHeroAt);
+    put<std::int32_t>(g_disc->hero + kHeroHealth, 100);
+    put<std::int32_t>(g_disc->max_health, 100);
+    put<std::int32_t>(g_disc->hero + kHeroHeld, kGun);
+    put<std::uint8_t>(g_disc->item_row + kGun, kRow);
+    put<std::uint8_t>(g_disc->owned + kGun, 1);
+    put<std::uint16_t>(g_disc->weapon_table + kRow * kRowBytes + kRowAmmoMax, 1000);
+    put<std::uint16_t>(g_disc->weapon_table + kRow * kRowBytes + kRowPickup, 20);
+    put<std::int32_t>(g_disc->ammo + 4 * kGun, 500);
+}
+
+void frame() { g_frame(g_frame_user); }
+
+template <class F> F hook(const char* id) { CHECK(g_hooks.count(id)); return (F)g_hooks[id]; }
+
+float hit(std::uint32_t victim, std::uint32_t source) {
+    put<std::uint32_t>(kRequest + kHitSource, source);
+    put<float>(kRequest + kHitDamage, 10.0f);
+    hook<void (*)(std::uint32_t, std::uint32_t)>("rac2.combat.post_hit")(victim, kRequest);
+    CHECK(get<float>(kRequest + kHitDamage) == 10.0f);  // Always put back.
+    return g_hit;
+}
+
+// Starts from the title with a save that holds this level of difficulty, in hundredths of a percent.
+void start(int level) {
+    const auto bits = (std::uint16_t)(std::int16_t)level;
+    g_save = {1, (std::uint8_t)(bits >> 8), (std::uint8_t)bits};
+    g_phase = OPENRAC_PLAY_FRONT_END;
+    frame();
+    lay_game();
+    g_copies = g_kills = 0;
+    g_pool_free = 400;
+    CHECK(hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0) == 77);
+    g_phase = OPENRAC_PLAY_PLAYING;
+    frame();
+}
+
+bool near(double a, double b) { return std::fabs(a - b) < 1e-3; }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    CHECK(argc == 2);
+    void* lib = open_library(argv[1]);
+    CHECK(lib);
+    const auto query = (openrac_mod_query_fn)symbol(lib, OPENRAC_MOD_QUERY);
+    const auto load = (openrac_mod_load_fn)symbol(lib, OPENRAC_MOD_LOAD);
+    CHECK(query && load);
+    openrac_mod_info info{};
+    info.size = sizeof info;
+    query(&info);
+    CHECK(!std::strcmp(info.id, "dynamic-difficulty") && info.api_minor == 27);
+    g_mem = (std::uint8_t*)std::calloc(1, kMemory);
+
+    static openrac_api api{};
+    api.size = sizeof api;
+    api.api_major = OPENRAC_MOD_API_MAJOR;
+    api.api_minor = OPENRAC_MOD_API_MINOR;
+    api.game = "rac2";
+    api.openrac_version = api.platform = "test";
+    api.memory = g_mem;
+    api.log = host_log;
+    api.fail = host_fail;
+    api.setting_bool = s_bool;
+    api.setting_int = s_int;
+    api.setting_float = s_float;
+    api.setting_string = s_string;
+    api.hook = host_hook;
+    api.on_frame = host_on_frame;
+    api.on_settings = host_on_settings;
+    api.on_tick_boundary = host_on_tick;
+    api.on_overlay = host_on_overlay;
+    api.overlay_image_create = [](openrac_mod*, const openrac_overlay_image* i) { CHECK(i->width == 1 && i->height == 1); return 0; };
+    api.developer_menu = host_menu;
+    api.take_developer_menu_action = host_take;
+    api.developer_menu_choice = host_choice;
+    api.developer_menu_value = host_value;
+    api.setting_set_string = host_set_string;
+    api.on_save_data = host_on_save;
+    api.save_data_set = host_save_set;
+    api.save_data_get = host_save_get;
+    api.play_status = host_play_status;
+    api.play_notice = host_notice;
+    api.relocate_data = identity;
+    api.relocate_level_data = identity_level;
+    api.loaded_level = loaded_level;
+    api.moby_list = host_moby_list;
+    api.moby_copy_check = host_copy_check;
+    api.moby_copy = host_copy;
+    api.moby_kill = host_kill;
+    api.moby_pool_status = host_pool;
+    api.moby_pool_raise = host_raise;
+    api.collision_line = host_line;
+    api.camera_position = host_camera;
+    api.function = host_function;
+    api.moby_spawn = host_spawn;
+    api.moby_drive = host_drive;
+    api.moby_material = host_paint;
+    auto* handle = (openrac_mod*)&info;
+
+    api.version = "jp";
+    CHECK(load(&api, handle) != 0 && g_failed.find("jp") != std::string::npos);
+
+    for (const Disc& disc : kDiscs) {
+        g_disc = &disc;
+        g_hooks.clear();
+        g_failed.clear();
+        g_display = "changes";
+        api.version = disc.version;
+        CHECK(load(&api, handle) == 0 && g_failed.empty() && g_hooks.size() == 5);
+        const auto hurt = [] (int n) { hook<void (*)(std::int32_t)>("rac2.player.take_damage")(n); };
+        const auto shoot = [] (int n) { return hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.weapon.take_ammo")(-1, n); };
+        const auto kill = [] (std::uint32_t m) { hook<void (*)(std::uint32_t, std::int32_t, std::int32_t)>("rac2.moby.record_death")(m, 0, 0); };
+        const std::uint32_t ammo = disc.ammo + 4 * kGun;
+        const auto level = [] { for (int i = 0; i < 200; ++i) frame(); return g_save.size() == 3 ? (int)(std::int16_t)(g_save[1] << 8 | g_save[2]) : 0; };
+
+        // The original game.
+        start(0);
+        CHECK(g_copies == 0 && g_kills == 0);
+        CHECK(near(hit(kMobys, kShot), 10) && near(hit(kMobys, kHeroAt), 10));
+        shoot(1);
+        CHECK(g_rounds == 1);
+        put<std::int32_t>(ammo, 520);
+        frame();
+        CHECK(get<std::int32_t>(ammo) == 520);
+        hurt(3);
+        CHECK(g_damage == 3);
+
+        // The hardest: enemies hit twice as hard and take 1/1.6, guns 0.8, more enemies.
+        start(10000);
+        CHECK(g_kills == 0 && g_copies == 12);  // One and a half each for the eight that may.
+        CHECK(near(hit(kMobys, kShot), 10 / 1.6 * 0.8));
+        CHECK(near(hit(kMobys, kHeroAt), 10 / 1.6));                          // The wrench.
+        CHECK(near(hit(kCrate, kShot), 10) && near(hit(kHeroAt, kMobys), 10));  // Not enemies.
+        int rounds = 0;
+        for (int i = 0; i < 10; ++i) { shoot(1); rounds += g_rounds; }
+        CHECK(rounds == 13);
+        put<std::int32_t>(ammo, 1);  // The last round still fires; an empty gun is the game's.
+        for (int i = 0; i < 4; ++i) { shoot(1); CHECK(g_rounds <= 1); }
+        put<std::int32_t>(ammo, 500);
+        g_phase = OPENRAC_PLAY_MENU;  // Bought at the vendor: not a pickup.
+        frame();
+        put<std::int32_t>(ammo, 540);
+        g_phase = OPENRAC_PLAY_PLAYING;
+        frame();
+        CHECK(get<std::int32_t>(ammo) == 540);
+        put<std::int32_t>(ammo, 580);
+        frame();
+        CHECK(get<std::int32_t>(ammo) == 570);  // Three quarters of 40.
+        frame();
+        CHECK(get<std::int32_t>(ammo) == 570);  // Scaled once.
+        hurt(3);
+        CHECK(g_damage == 6);
+        put<std::uint16_t>(kHeroAt + kMobyClass, kClankHeroClass);  // Clank is spared.
+        hurt(1);
+        CHECK(g_damage == 1);
+
+        // A lone enemy that cannot be copied has twice the health; one in company, or one
+        // that was copied, does not.
+        const auto enemy = [] (int slot) { return kMobys + slot * kMobyBytes; };
+        const double usual = 10 / 1.6 * 0.8;
+        start(10000);
+        CHECK(near(hit(enemy(8), kShot), usual));
+        g_far = 8;
+        start(10000);
+        CHECK(near(hit(enemy(8), kShot), usual / 2) && near(hit(enemy(7), kShot), usual));
+        start(0);
+        CHECK(near(hit(enemy(8), kShot), 10));
+        start(-10000);
+        CHECK(near(hit(enemy(8), kShot), 10 / 0.75 * 1.35));
+        g_far = 7;
+        start(10000);
+        CHECK(near(hit(enemy(7), kShot), usual));
+        g_walled = 7;
+        start(10000);
+        CHECK(near(hit(enemy(7), kShot), usual / 2) && near(hit(enemy(8), kShot), usual));
+        g_far = g_walled = -1;
+
+        // The easiest: the other way, and fewer enemies.
+        start(-10000);
+        CHECK(g_copies == 0 && g_kills == 3);
+        CHECK(near(hit(kMobys, kShot), 10 / 0.75 * 1.35));
+        rounds = 0;
+        for (int i = 0; i < 10; ++i) { shoot(1); rounds += g_rounds; }
+        CHECK(rounds == 6);
+        put<std::int32_t>(ammo, 540);
+        frame();
+        CHECK(get<std::int32_t>(ammo) == 570);
+        put<std::int32_t>(ammo, 990);
+        frame();
+        CHECK(get<std::int32_t>(ammo) == 1000);  // Never over the most.
+        hurt(4);
+        CHECK(g_damage == 2);
+
+        // An enemy left out takes its gun along, and what its gun made; no one else's goes, and one
+        // that shares something stays.
+        g_armed = true;
+        start(-10000);
+        CHECK(g_kills > 0);
+        const auto went = [] (int slot) { return std::count(g_killed.begin(), g_killed.end(), slot); };
+        for (int i = 0; i < kEnemies; ++i) CHECK(went(kParts + i) == went(i) && went(i) <= 1);
+        CHECK(went(2) == 1 && went(7) == 1 && went(kLight) == 1 && went(kBanner) == 0 && went(4) == 0);
+        g_armed = false;
+
+        // A nearly full pool makes no copies.
+        start(0);
+        g_pool_free = 100;
+        put<std::int32_t>(disc.hero + kHeroHealth, 100);
+        g_save = {1, 0x27, 0x10};
+        g_on_save(g_save_user);
+        hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0);
+        CHECK(g_copies == 0);
+
+        // Kills raise it (a crate does not), being hurt lowers it, and the save follows.
+        start(0);
+        kill(kCrate);
+        CHECK(level() == 0);
+        for (int i = 0; i < 40; ++i) kill(kMobys);
+        const int up = level();
+        CHECK(up > 2000 && g_notice.empty());  // The message came and went.
+        hurt(20);
+        const int down = level();
+        CHECK(down < up);
+
+        // One death counts once, whether by a hit, the health at nothing or the reload after.
+        start(0);
+        hurt(100);
+        frame();
+        hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(0, 1);
+        put<std::int32_t>(disc.hero + kHeroHealth, 100);
+        const int by_hit = level();
+        CHECK(by_hit < 0);
+        start(0);
+        put<std::int32_t>(disc.hero + kHeroHealth, 0);
+        frame();
+        hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(0, 1);
+        put<std::int32_t>(disc.hero + kHeroHealth, 100);
+        const int by_fall = level();
+        CHECK(by_fall == -2000);
+        start(0);  // The health never seen at nothing: the reload says so.
+        hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(0, 1);
+        CHECK(level() == -2000);
+
+        // Very hard chosen at the title: from the first load, through a death, and nothing moves it.
+        CHECK(g_choice == 0 && g_choices.size() == 6 && g_choices[5] == "Very hard");
+        g_phase = OPENRAC_PLAY_FRONT_END;
+        frame();
+        press(5);
+        CHECK(g_difficulty == "very_hard");
+        start(-3000);
+        CHECK(g_copies == 12 && g_kills == 0);
+        hurt(20);
+        CHECK(g_damage == 40);
+        put<std::int32_t>(disc.hero + kHeroHealth, 0);
+        frame();
+        g_copies = 0;
+        hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(0, 1);
+        put<std::int32_t>(disc.hero + kHeroHealth, 100);
+        CHECK(g_copies == 12);
+        hurt(3);
+        CHECK(g_damage == 6);
+        CHECK(level() == -3000);  // The save keeps the player's own.
+        CHECK(load(&api, handle) == 0 && g_choice == 5);  // The game started again: still held.
+        start(-3000);
+        CHECK(g_copies == 12);
+        press(1);  // In play: at once, but for the enemies' number, and it says so.
+        CHECK(g_notice.find("Difficulty: Very easy") == 0 && g_copies == 12);
+        hurt(4);
+        CHECK(g_damage == 2);
+        g_difficulty = "adapt";  // Changed in the launcher: the menu follows.
+        g_settings(g_settings_user);
+        g_tick(g_tick_user, 0);
+        CHECK(g_choice == 0 && level() == -3000);
+
+        // The rank: told at the start, gone after a while, and told again when it changes.
+        start(0);
+        CHECK(shows("YOUR RANK"));
+        frame();
+        CHECK(shows("Weekend Commando") && level() == 0);
+        for (int i = 0; i < 200; ++i) frame();
+        CHECK(drawn().empty());
+        for (int i = 0; i < 20; ++i) kill(kMobys);
+        frame();
+        CHECK(shows("RANK UP!") && shows("Trigger-Happy Hotshot"));
+        for (int i = 0; i < 3; ++i) { put<std::int32_t>(disc.hero + kHeroHealth, 100); frame(); hurt(100); frame(); }
+        CHECK(shows("RANK DOWN...") && !shows("Hotshot"));
+        g_rank = "always";
+        g_settings(g_settings_user);
+        put<std::int32_t>(disc.hero + kHeroHealth, 100);
+        for (int i = 0; i < 400; ++i) frame();
+        CHECK(!drawn().empty() && !shows("RANK"));
+        g_rank = "off";
+        g_settings(g_settings_user);
+        CHECK(drawn().empty());
+        g_rank = "changes";
+        g_settings(g_settings_user);
+
+        // Waves. Held back: every copy hidden, not run, not touched; none in play yet.
+        g_waves = "normal";
+        g_world = true;
+        g_settings(g_settings_user);
+        const auto held = [] (int slot) {
+            const auto m = moby_address(slot);
+            const auto f = get<std::uint16_t>(m + kMobyFlags);
+            if ((f & 3) != 3) { CHECK(f == 0x5430 && get<std::uint32_t>(m + kMobyCollision) == 0x1234u); return false; }
+            CHECK((f & 0x5000) == 0 && get<std::uint32_t>(m + kMobyCollision) == 0);
+            return true;
+        };
+        const auto out = [&] { std::vector<int> v; for (int s : g_copy_slots) if (s < 500 && !held(s)) v.push_back(s); return v; };
+        const auto play = [&] (double seconds) { for (int i = 0; i < seconds * disc.ticks_per_second; ++i) frame(); };
+        start(0);
+        CHECK(g_copies == 16 && out().empty());  // Two each of the eight that may.
+        play(80);
+        CHECK(out().empty() && g_lines == 0);
+        play(15);  // Three come after a minute and a half, with their guns, and no more for now.
+        CHECK(out().size() == 3 && g_settled == 6);
+        for (int s : out()) {
+            const auto m = moby_address(s);
+            const float x = get<float>(m + kMobyPosition), y = get<float>(m + kMobyPosition + 4);
+            const float away = std::hypot(x, y);
+            CHECK(away >= 8.9f && away <= 18.1f && x < 0);  // Behind the camera, which looks along x.
+            const auto d = 0x690000u + s * 0x80u;
+            CHECK(get<float>(d + 0x20) == x && get<float>(d + 0x24) == y && get<float>(d + 0x30) == 77.0f);
+            CHECK(!held(s + 400));
+            CHECK(near(get<float>(moby_address(s + 400) + kMobyPosition), x));
+        }
+        play(40);
+        CHECK(out().size() == 3);
+        for (int s : out()) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);  // Killed: a rest, and the next.
+        play(100);
+        CHECK(out().size() == 3);
+        // Asked for in the menu: at once. Water all round and a wall leave only what is open.
+        g_wall = 4.0f;
+        start(10000);
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        play(8);
+        CHECK(shows("INCOMING!") == false && out().size() > 12);  // 12 extras, and the wave.
+        for (int s : out()) CHECK(get<float>(moby_address(s) + kMobyPosition) > 15 || get<float>(moby_address(s) + kMobyPosition + 4) < 4);
+        g_wall = 1e9f;
+        // Nowhere to come from: no one does, and no tick looks at many lines.
+        g_shore = -8.0f;
+        start(0);
+        g_wall = 1.0f;
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        int most = 0;
+        for (int i = 0; i < 300; ++i) { g_lines = 0; frame(); most = std::max(most, g_lines); }
+        CHECK(most <= 40);
+        g_shore = g_wall = 1e9f;
+        // None while the game eases off, none when he is nearly dead, none when switched off.
+        start(-10000);
+        play(200);
+        CHECK(out().empty());
+        start(0);
+        put<std::int32_t>(disc.hero + kHeroHealth, 20);
+        play(200);
+        CHECK(out().empty());
+        // Special enemies, asked for in turn: a third of the damage, bigger, more bolts, harder hits.
+        for (int kind = 0; kind < kSpecials; ++kind) {
+            const SpecialKind& special = kSpecialKinds[kind];
+            start(0);
+            for (int s : g_copy_slots) {
+                const auto m = moby_address(s);
+                put<float>(m + kMobyScale, 1.0f);
+                put<std::int16_t>(m + kMobyBolts, 10);
+                const auto d = get<std::uint32_t>(m + kMobyPvars);
+                if (s < 500) { put<std::uint32_t>(d, d + 0x50); put<std::uint8_t>(d + 0x50 + 0x14, 4); put<float>(d + 0x50, 40.0f); }
+            }
+            for (int s : g_copy_slots) CHECK(get<std::uint16_t>(moby_address(s) + kMobyFlags) & 2);
+            g_painted = 0;
+            ++g_asked_special;
+            g_tick(g_tick_user, 0);
+            play(1);
+            CHECK(shows(special.name) && shows(special.quip) && g_painted == 2);
+            CHECK(g_rects == 0);  // The bar comes after the announcement, or at the first hit.
+            play(5);
+            CHECK(shows(special.name) && !shows(special.quip) && g_rects > 10 && g_trail_wide == 0);
+            int found = 0;
+            for (int s : out()) {
+                const auto m = moby_address(s);
+                if (near(get<float>(m + kMobyScale), 1.0)) { CHECK(std::fabs(hit(m, kShot) - 10) < 0.2); continue; }
+                ++found;
+                CHECK(near(get<float>(m + kMobyScale), special.size) && near(get<float>(moby_address(s + 400) + kMobyScale), special.size));
+                CHECK(std::fabs(hit(m, kShot) - 10 / special.health) < 1e-2 && get<std::int16_t>(m + kMobyBolts) == 10 * special.bolts);
+                CHECK(get<std::uint8_t>(get<std::uint32_t>(m + kMobyPvars) + 0x64) == std::ceil(4 * special.damage));
+                g_ammo_items.clear();
+                g_orbs = 0;
+                put<std::int32_t>(disc.hero + kHeroHealth, 90);
+                put<float>(get<std::uint32_t>(m + kMobyPvars) + 0x50, 10.0f);
+                g_tick(g_tick_user, 0);
+                g_frame(g_frame_user);
+                CHECK(shows(special.name) && std::fabs(g_trail_at - 202) < 0.1 && std::fabs(g_trail_wide - 156) < 0.1);
+                kill(m);
+                CHECK(shows(special.last) && !shows(special.name));
+                CHECK((int)g_ammo_items.size() == (kind == kCourier ? 3 : 1) && g_orbs == (kind == kCourier ? 10 : 5));
+                CHECK(g_ammo_items[0] == kGun && g_ammo_at == m + kMobyPosition && std::fabs(hit(m, kShot) - 10) < 0.2);
+                kill(m);
+                CHECK(g_orbs <= 10);
+                put<std::uint8_t>(m + kMobyState, 0xFE);
+                play(3);
+                CHECK(!shows(special.last) && g_rects == 0);
+            }
+            CHECK(found == 1);
+        }
+        // They come by themselves too, but not when switched off.
+        for (bool on : {true, false}) {
+            g_specials_on = on;
+            g_settings(g_settings_user);
+            start(10000);
+            g_painted = 0;
+            for (int i = 0; i < 20; ++i) {
+                play(100);
+                for (int s : out()) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);
+            }
+            CHECK((g_painted > 0) == on);
+        }
+        g_specials_on = false;
+
+        // Drops: none in good shape; more the worse he is, and more when it eases off.
+        g_drops_on = true;
+        g_settings(g_settings_user);
+        const auto drop = [&] (int difficulty, int health, int rounds) {
+            start(difficulty);
+            g_orbs = 0;
+            g_ammo_items.clear();
+            for (int i = 0; i < 12; ++i) {
+                put<std::int32_t>(disc.hero + kHeroHealth, health);
+                put<std::int32_t>(ammo, rounds);
+                kill(moby_address(i % 8));
+            }
+            return std::make_pair(g_orbs / 5, (int)g_ammo_items.size());
+        };
+        CHECK(drop(0, 100, 900) == std::make_pair(0, 0));
+        const auto low = drop(0, 20, 100);
+        CHECK(low.first >= 3 && low.first <= 6 && low.second >= 3 && low.second <= 7);
+        CHECK(drop(-10000, 20, 100).first > low.first && drop(10000, 20, 100).first < low.first);
+        const auto orb = moby_address(900);
+        CHECK(get<std::uint32_t>(orb + kMobyParent) == orb && (get<std::uint16_t>(orb + kMobyFlags) & 0x41) == 0x41);
+        CHECK(drop(0, 100, 100).first == 0 && drop(0, 20, 900).second == 0);
+        // The same one twice counts once; one far off drops nothing.
+        start(-10000);
+        put<std::int32_t>(disc.hero + kHeroHealth, 1);
+        g_orbs = 0;
+        kill(moby_address(0));
+        kill(moby_address(0));
+        CHECK(g_orbs == 5);
+        put<float>(moby_address(1) + kMobyPosition, 90.0f);
+        kill(moby_address(1));
+        CHECK(g_orbs == 5);
+        g_drops_on = false;
+        g_waves = "off";
+        g_world = false;
+        g_lines = g_settled = 0;
+        g_settings(g_settings_user);
+
+        // The arenas: more in the rounds, up to those that wait; the round being fought, a clock's
+        // challenge and a cage are the game's.
+        for (int level : {2, 11}) {
+            const Arena& a = kArenas[level == 2 ? 0 : 1];
+            g_arena_scene = g_level = level;
+            const auto table = a.table + 0x10u, challenge = 0x540000u, rounds = 0x550000u, data = 0x530000u;
+            const auto row = [&] (int c, int r) { return rounds + c * 0x1000u + r * a.round_bytes; };
+            const auto begin = [&] (int difficulty) {
+                g_save = {1, (std::uint8_t)((std::uint16_t)difficulty >> 8), (std::uint8_t)difficulty};
+                g_phase = OPENRAC_PLAY_FRONT_END;
+                frame();
+                lay_game();
+                put<std::uint32_t>(moby_address(40) + kMobyPvars, data);
+                put<std::int32_t>(data + a.group, 7);
+                for (int c = 0; c < a.challenges; ++c) {
+                    put<std::uint32_t>(table + 4 * c, challenge + 0x20 * c);
+                    put<std::int16_t>(challenge + 0x20 * c, (std::int16_t)a.rounds[c]);
+                    put<std::uint32_t>(challenge + 0x20 * c + 4, row(c, 0));
+                    for (int r = 0; r < a.rounds[c]; ++r) put<std::int16_t>(row(c, r), 5);
+                }
+                if (a.cage) put<std::uint8_t>(row(1, 0) + a.cage, 1);
+                hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0);
+                g_phase = OPENRAC_PLAY_PLAYING;
+                frame();
+            };
+            const auto count = [&] (int c, int r) { return get<std::int16_t>(row(c, r)); };
+            begin(0);
+            CHECK(count(0, 0) == 5);
+            begin(10000);
+            CHECK(count(0, 0) == 8 && count(0, 5) == 8 && count(5, 0) == 5 && count(1, 0) == (a.cage ? 5 : 8));
+            CHECK(get<std::int16_t>(row(0, 0) + 2) == 0);
+            put<std::uint8_t>(moby_address(40) + kMobyState, kArenaFights);
+            put<std::int16_t>(data + a.wave, 2);
+            press(1);  // Very easy, in the third round: that one stays, the next has three.
+            frame();
+            CHECK(count(0, 2) == 8 && count(0, 3) == 3 && count(0, 1) == 3);
+            put<std::uint8_t>(moby_address(40) + kMobyState, 1);
+            frame();
+            CHECK(count(0, 2) == 3);
+            press(0);
+            begin(0);
+            put<std::uint32_t>(table, 0);  // Not the arena it knows: untouched.
+            put<std::int16_t>(row(0, 0), 5);
+            hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0);
+            press(5);
+            frame();
+            CHECK(count(0, 0) == 5);
+            press(0);
+        }
+        g_arena_scene = 0;
+        g_level = 1;
+
+        // A ship level is left alone.
+        g_level = 5;
+        start(10000);
+        CHECK(near(hit(kMobys, kShot), 10));
+        hurt(3);
+        CHECK(g_damage == 3);
+        g_level = 1;
+    }
+
+    // All possible: the untested one too, copied once at most; never one whose copies failed.
+    CHECK(g_untested_copies == 0);
+    g_reach = "all";
+    CHECK(load(&api, handle) == 0);
+    start(10000);
+    CHECK(g_copies == 13 && g_untested_copies == 1);
+    g_untested = 3889;
+    start(10000);
+    CHECK(g_copies == 12 && g_untested_copies == 1);
+    start(-10000);
+    CHECK(g_copies == 0 && g_kills == 3);
+    g_reach = "tested";
+
+    // The live numbers.
+    g_display = "live";
+    CHECK(load(&api, handle) == 0);
+    start(10000);
+    CHECK(g_notice.find("DDS +1.00 Very hard") == 0);
+    std::printf("  %s\nok\n", g_notice.c_str());
+}

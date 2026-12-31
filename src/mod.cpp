@@ -1,0 +1,2171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Dynamic Difficulty System for Going Commando: feeds the director (director.h) what the player
+// does and applies what it answers, through OpenRAC's hook points. The ammo-per-shot rule is after
+// OpenRAC's Difficulty mod, the enemy copies after NG++'s (both GPL-3.0-or-later, Copyright (c)
+// 2026 the OpenRAC contributors).
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "arena.h"
+#include "director.h"
+#include "game.h"
+#include "openrac/games/rac2.hpp"
+#include "openrac/mod.hpp"
+#include "pacer.h"
+#include "ranks.h"
+#include "health_bar.h"
+#include "relief.h"
+
+namespace dds {
+namespace {
+
+// More spare mobys for the copies, and the free ones the copies leave for the game's own effects.
+constexpr int kPoolExtra = 512;
+constexpr int kPoolKeepFree = 160;
+
+// An enemy with no other this near where the level put it stands alone.
+constexpr float kLoneDistance = 15.0f;
+
+// The enemies held back for the waves: at most this many in a level, and of each enemy.
+constexpr int kReservesMost = 48;
+constexpr int kReservesEach = 2;
+
+// Where a wave comes from: enemies whose own ground is this near, and as level with Ratchet,
+constexpr float kReserveNear = 35.0f;
+constexpr float kLevelWith = 3.0f;
+// to spots this far from him and from each other,
+constexpr float kSpotNear = 9.0f;
+constexpr float kSpotFar = 18.0f;
+constexpr float kSpotGap = 2.5f;
+// each reached over open ground, looked at in steps this long and high.
+constexpr float kStep = 3.0f;
+constexpr float kStepHeight = 1.8f;
+constexpr float kFlat = 0.7f;        // The least a floor's normal points up.
+constexpr float kEyeHeight = 1.0f;   // Of the lines that look for walls.
+constexpr float kDeepest = 6.0f;     // How far under an enemy its floor may be.
+constexpr int kSpotTries = 48;       // For one enemy, the first half out of the picture,
+constexpr int kTriesPerTick = 3;     // spread over ticks so that no frame waits for them.
+constexpr float kHomeReach = 1.5f;   // A place in an enemy's data this near its own is its home.
+
+constexpr double kIncomingSeconds = 2.0;
+constexpr double kSpecialSeconds = 4.0;  // The same for a special enemy.
+constexpr float kDropNear = 40.0f;       // Only enemies that die this near drop anything more.
+constexpr double kReportSeconds = 10.0;  // After a wave enemy came: the log says how it does.
+
+constexpr double kNoticeSeconds = 2.5;
+constexpr double kChosenSeconds = 5.0;  // The message after a choice in the menu.
+constexpr double kRankSeconds = 4.0;    // The rank's own message.
+constexpr float kBarNear = 50.0f;       // A special enemy this close gets the health bar,
+constexpr float kBarFar = 70.0f;        // and keeps it up to here.
+constexpr double kFadeSeconds = 0.4;    // At each end of it.
+constexpr double kSaveSeconds = 1.0;   // Between writes of the level for the save.
+constexpr double kLiveSeconds = 0.25;  // Between updates of the live numbers.
+constexpr double kSaveChange = 0.001;
+
+// The difficulties to choose in the mod's tab of OpenRAC's menu: the first follows the player, the
+// rest hold one level. `value` is the setting's in the manifest.
+struct Choice {
+    const char* value;
+    const char* name;
+    double level;
+};
+
+constexpr Choice kChoices[] = {
+    {"adapt", "Adapts to you", 0.0}, {"very_easy", "Very easy", -1.0}, {"easier", "Easier", -0.5},
+    {"normal", "Normal", 0.0},       {"harder", "Harder", 0.5},        {"very_hard", "Very hard", 1.0},
+};
+constexpr std::uint32_t kChoiceCount = static_cast<std::uint32_t>(std::size(kChoices));
+constexpr std::uint32_t kActionDifficulty = 1;
+constexpr std::uint32_t kActionWave = 2;
+constexpr std::uint32_t kActionSpecial = 3;
+
+enum class Display { Off, Changes, Live };
+enum class RankShown { Off, Changes, Always };
+
+struct Place {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// A copy of an enemy made as the level loaded and held out of the game until a wave: not run, drawn,
+// touched or aimed at. Its parts (its gun) are held with it.
+struct Reserve {
+    struct Piece {
+        std::uint32_t moby = 0;
+        int oclass = -1;
+        std::uint32_t bytes = 0;  // Of its data.
+        // As the game had them.
+        std::uint16_t flags = 0;
+        std::uint32_t collision = 0;
+    };
+
+    std::vector<Piece> pieces;  // Itself first.
+    Place home;                 // Its original's place.
+    Place at;                   // Its own.
+};
+
+// One that came, until the log has told how it does.
+struct Sent {
+    std::uint32_t moby = 0;
+    int oclass = -1;
+    Place from;
+    int ticks = 0;
+};
+
+// A round of an arena, with the game's own numbers.
+struct Round {
+    std::uint32_t at = 0;
+    bool left_alone = false;  // On a clock, with counted shots or in a cage.
+    std::array<int, 6> counts{};
+};
+
+struct State {
+    openrac::Mod* mod = nullptr;
+    const Disc* disc = nullptr;
+    Director director;
+    Values values;
+    Display display = Display::Changes;
+    std::uint32_t choice = 0;       // Of kChoices.
+    std::uint32_t shown_choice = 0; // The one the menu shows.
+    bool all_enemies = false;  // Also the enemies no one has tested copies of.
+
+    // The lone enemies of this level that cannot be copied: tougher instead.
+    struct Lone {
+        std::uint32_t moby = 0;
+        int oclass = -1;
+    };
+
+    std::vector<Lone> lone;
+
+    Accumulator damage;
+    std::array<Accumulator, kItems> shots;
+    std::array<Accumulator, kItems> pickups;
+
+    // The ammo, row and ownership of each item last tick, to see what a pickup gave.
+    struct Item {
+        std::int32_t ammo = 0;
+        int row = -1;
+        bool owned = false;
+    };
+
+    std::array<Item, kItems> items{};
+    bool was_playing = false;  // The last tick was play, in the same level.
+    int played_level = -1;
+
+    std::int32_t health = 0;
+    bool dead = false;  // This death is counted already.
+
+    int shown_tier = 0;
+    int notice_ticks = 0;
+
+    RankShown rank_shown = RankShown::Changes;
+    int rank = -1;       // Of kRanks, -1 before the first tick with this save.
+    int rank_move = 0;   // 1 up, -1 down, 0 the first one.
+    int rank_ticks = 0;  // Left of its message.
+
+    // The waves.
+    bool waves = true;
+    double wave_rate = 1.0;
+    Pacer pacer;
+    std::vector<Reserve> reserves;
+    std::vector<Sent> sent;
+    int spot_try = 0;        // Of kSpotTries, for the enemy to come next.
+    float spot_turn = 0.0f;  // Turns the spots, so that waves differ.
+    bool sending = false;    // An enemy is due and its spot is looked for.
+    int incoming_ticks = 0;  // Left of the message.
+
+    // The special enemies.
+    struct OneSpecial {
+        std::uint32_t moby = 0;
+        int oclass = -1;
+        int kind = 0;
+        std::uint32_t block = 0;  // Where its health is, 0 when unknown.
+        double full = 0.0;        // The most it had,
+        double health = 0.0;      // and has now.
+    };
+
+    HealthBar bar;             // Of this one:
+    std::uint32_t barred = 0;
+    int white = 0;             // The picture its pieces are made of.
+
+    bool special_on = true;
+    std::vector<OneSpecial> specials;
+    int next_special = -1;  // Comes first in the wave now starting.
+    int asked_special = -1; // From the menu; the next press asks for the kind after.
+    bool special_due = false;
+    int shown_special = -1; // In the message.
+
+    // What enemies drop.
+    bool drops = true;
+    Accumulator health_drops;
+    Accumulator ammo_drops;
+    std::uint32_t last_dead = 0;  // Its drops are made: some enemies die twice.
+    int last_dead_ticks = 0;
+    double chance = 0.0;          // The last roll().
+
+    // The arena of this level.
+    bool arenas = true;
+    const Arena* arena = nullptr;
+    std::uint32_t arena_moby = 0;
+    std::vector<Round> rounds;
+    std::array<int, 6> waiting{};  // How many of each kind it has.
+
+    int live_ticks = 0;
+    int save_ticks = 0;
+    double saved_level = 0.0;
+};
+
+std::unique_ptr<State> g_state;
+
+State& state() {
+    return *g_state;
+}
+
+// ---- Game memory ----
+
+template <class T>
+T read(std::uint32_t at) {
+    return state().mod->memory().read<T>(at);
+}
+
+template <class T>
+void write(std::uint32_t at, T value) {
+    state().mod->memory().write<T>(at, value);
+}
+
+std::uint32_t at(std::uint32_t address) {
+    return state().mod->relocate(address);
+}
+
+bool in_ram(std::uint32_t address, std::uint32_t size) {
+    return address != 0 && address < kRamSize && size <= kRamSize - address;
+}
+
+std::uint32_t hero_moby() {
+    return read<std::uint32_t>(at(state().disc->hero) + kHeroMoby);
+}
+
+std::int32_t hero_health() {
+    return read<std::int32_t>(at(state().disc->hero) + kHeroHealth);
+}
+
+int moby_class(std::uint32_t moby) {
+    return in_ram(moby, kMobyClass + 2u) ? read<std::uint16_t>(moby + kMobyClass) : -1;
+}
+
+bool is_enemy(std::uint32_t moby) {
+    if (!in_ram(moby, kMobyClass + 2u) || moby == hero_moby()) {
+        return false;
+    }
+
+    const auto info = read<std::uint32_t>(moby + kMobyClassInfo);
+    return in_ram(info, kClassKind + 2u) && read<std::int16_t>(info + kClassKind) == kKindEnemy;
+}
+
+bool in_space() {
+    const int level = state().mod->loaded_level();
+    return std::find(std::begin(kSpaceLevels), std::end(kSpaceLevels), level)
+           != std::end(kSpaceLevels);
+}
+
+int item_row(int item) {
+    return read<std::uint8_t>(at(state().disc->item_row) + static_cast<std::uint32_t>(item));
+}
+
+int ammo_max(int row) {
+    return read<std::uint16_t>(
+        at(state().disc->weapon_table) + static_cast<std::uint32_t>(row) * kRowBytes + kRowAmmoMax
+    );
+}
+
+std::uint32_t ammo_address(int item) {
+    return at(state().disc->ammo) + 4u * static_cast<std::uint32_t>(item);
+}
+
+bool owned(int item) {
+    return read<std::uint8_t>(at(state().disc->owned) + static_cast<std::uint32_t>(item)) != 0;
+}
+
+// How full the owned guns are on average, 0 to 1.
+double ammo_reserve() {
+    double sum = 0.0;
+    int guns = 0;
+
+    for (int item = 0; item < kItems; ++item) {
+        const int most = owned(item) ? ammo_max(item_row(item)) : 0;
+
+        if (most > 0) {
+            sum += std::clamp(
+                static_cast<double>(read<std::int32_t>(ammo_address(item))) / most, 0.0, 1.0
+            );
+            ++guns;
+        }
+    }
+
+    return guns > 0 ? sum / guns : 1.0;
+}
+
+void refresh_values() {
+    state().values = state().director.values(
+        state().mod->loaded_level() >= 0 ? ammo_reserve() : 1.0
+    );
+}
+
+// ---- What the player does ----
+
+void count_death() {
+    // One death, however many ways it shows.
+    if (state().dead) {
+        return;
+    }
+
+    state().dead = true;
+    state().director.died();
+    refresh_values();
+}
+
+template <class Original>
+void take_damage(Original original, std::int32_t amount) {
+    // A heal, nothing, or a ship's fight: the game's own.
+    if (amount <= 0 || in_space()) {
+        original(amount);
+        return;
+    }
+
+    double scale = state().values.enemy_damage;
+
+    // Clank on his own has four health and only a punch: never hit harder.
+    if (scale > 1.0 && moby_class(hero_moby()) == kClankHeroClass) {
+        scale = 1.0;
+    }
+
+    const std::int32_t points = scale == 1.0 ? amount : state().damage.take(amount * scale);
+
+    // Rounded to nothing this time; the fraction counts toward the next hit.
+    if (points <= 0) {
+        return;
+    }
+
+    const std::int32_t before = hero_health();
+    original(points);
+    const std::int32_t after = std::max(0, hero_health());
+
+    if (before > after) {
+        const std::int32_t most = read<std::int32_t>(at(state().disc->max_health));
+        const double share = static_cast<double>(before - after) / std::max({most, before, 1});
+        state().director.hurt(share);
+        state().pacer.hurt(share);
+        refresh_values();
+
+        if (after == 0) {
+            count_death();
+        }
+    }
+}
+
+const State::OneSpecial* special_at(std::uint32_t moby) {
+    for (const State::OneSpecial& one : state().specials) {
+        if (one.moby == moby && one.oclass == moby_class(moby)) {
+            return &one;
+        }
+    }
+
+    return nullptr;
+}
+
+void drop_for(std::uint32_t enemy);
+
+template <class Original>
+void record_death(Original original, std::uint32_t moby, std::int32_t flags, std::int32_t arg) {
+    // Asked first: the game may clear the moby.
+    const bool enemy = !in_space() && is_enemy(moby);
+
+    // Before too: they come from where it is.
+    if (enemy) {
+        drop_for(moby);
+    }
+
+    original(moby, flags, arg);
+
+    if (enemy) {
+        state().director.killed();
+        state().pacer.killed();
+        refresh_values();
+    }
+}
+
+// ---- What the difficulty changes ----
+
+bool from_gun(std::uint32_t source) {
+    const int oclass = moby_class(source);
+
+    if (std::find(std::begin(kGunSources), std::end(kGunSources), oclass) != std::end(kGunSources)) {
+        return true;
+    }
+
+    const auto held = read<std::int32_t>(at(state().disc->hero) + kHeroHeld);
+
+    // Ratchet's own swing: the Walloper's, or the wrench's.
+    if (source == hero_moby()) {
+        return held == kWalloper;
+    }
+
+    // Anything else (a mine, a robot, a blast not in the table): the gun in hand, if one is.
+    return held >= 0 && held < kItems && ammo_max(item_row(held)) > 0 && !is_enemy(source);
+}
+
+bool is_lone(std::uint32_t moby) {
+    return std::any_of(state().lone.begin(), state().lone.end(), [&](const State::Lone& lone) {
+        return lone.moby == moby && lone.oclass == moby_class(moby);
+    });
+}
+
+template <class Original>
+void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
+    const Values& values = state().values;
+
+    if (in_space() || !in_ram(request, kHitDamage + 4u) || !is_enemy(victim)) {
+        original(victim, request);
+        return;
+    }
+
+    double scale = 1.0 / values.enemy_health;
+
+    if (values.lone_health != 1.0 && is_lone(victim)) {
+        scale /= values.lone_health;
+    }
+
+    if (const State::OneSpecial* special = special_at(victim)) {
+        scale /= kSpecialKinds[special->kind].health;
+    }
+
+    if (values.gun_damage != 1.0 && from_gun(read<std::uint32_t>(request + kHitSource))) {
+        scale *= values.gun_damage;
+    }
+
+    if (scale == 1.0) {
+        original(victim, request);
+        return;
+    }
+
+    // Put back after: the game may post the same request to the next victim.
+    const float damage = read<float>(request + kHitDamage);
+    write<float>(request + kHitDamage, static_cast<float>(damage * scale));
+    original(victim, request);
+    write<float>(request + kHitDamage, damage);
+}
+
+template <class Original>
+std::int32_t take_ammo(Original original, std::int32_t item, std::int32_t amount) {
+    const double scale = state().values.ammo_use;
+    const std::int32_t id =
+        item < 0 ? read<std::int32_t>(at(state().disc->hero) + kHeroHeld) : item;
+
+    if (scale == 1.0 || amount <= 0 || id < 0 || id >= kItems) {
+        return original(item, amount);
+    }
+
+    const std::int32_t have = read<std::int32_t>(ammo_address(id));
+
+    // Not enough for the game's own shot: it refuses, as it would.
+    if (have < amount) {
+        return original(item, amount);
+    }
+
+    // The last rounds still fire when the shot would take more than is left.
+    return original(item, std::min(have, state().shots[static_cast<std::size_t>(id)].take(amount * scale)));
+}
+
+// Scales what pickups gave since the last tick. Only from one tick of play to the next, so the
+// vendor, a load or a save never counts, nor a new or upgraded gun's first ammo.
+void scale_pickups(bool scale_now) {
+    const double scale = state().values.ammo_pickup;
+
+    for (int item = 0; item < kItems; ++item) {
+        State::Item now{read<std::int32_t>(ammo_address(item)), item_row(item), owned(item)};
+        State::Item& last = state().items[static_cast<std::size_t>(item)];
+        const std::int32_t gained = now.ammo - last.ammo;
+
+        if (scale_now && gained > 0 && now.owned && last.owned && now.row == last.row
+            && scale != 1.0) {
+            const int most = ammo_max(now.row);
+
+            // A gun filled to the top may have had more offered: left full.
+            if (now.ammo < most) {
+                const int give =
+                    state().pickups[static_cast<std::size_t>(item)].take(gained * scale);
+                now.ammo = std::min(most, last.ammo + std::max(1, give));
+                write<std::int32_t>(ammo_address(item), now.ammo);
+            }
+        }
+
+        last = now;
+    }
+}
+
+// ---- Enemies, as a level loads ----
+
+const SpawnEntry* spawn_entry(int level, int oclass) {
+    for (const SpawnEntry& entry : kSpawnTable) {
+        if (entry.level == level && entry.oclass == oclass) {
+            return &entry;
+        }
+    }
+
+    return nullptr;
+}
+
+std::uint32_t moby_at(int slot) {
+    const auto first = read<std::uint32_t>(at(state().disc->moby_table));
+    return first + static_cast<std::uint32_t>(slot) * kMobyBytes;
+}
+
+int moby_group(int slot) {
+    const std::uint32_t moby = moby_at(slot);
+    return in_ram(moby, kMobyBytes) ? read<std::uint8_t>(moby + kMobyGroup) : kNoGroup;
+}
+
+bool no_copy(int level, int oclass) {
+    return std::any_of(std::begin(kNoCopy), std::end(kNoCopy), [&](const NoCopy& entry) {
+        return entry.oclass == oclass && (entry.level == level || entry.level == kAnyLevel);
+    });
+}
+
+bool pool_has_room() {
+    openrac_moby_pool pool{};
+    pool.size = sizeof pool;
+    return state().mod->api().moby_pool_status(state().mod->handle(), &pool) == OPENRAC_HOOK_OK
+           && pool.free >= kPoolKeepFree;
+}
+
+// What each moby made for itself as it started (the level's load runs every moby once): a guard's
+// gun, a trooper's torso and arms. They are mobys of their own, which only their owner takes away.
+class Parts {
+public:
+    explicit Parts(const std::vector<openrac_moby>& mobys) {
+        std::vector<std::uint32_t> starts;  // Of every moby's data: one's ends where the next begins.
+
+        for (const openrac_moby& moby : mobys) {
+            if ((moby.flags & OPENRAC_MOBY_DEAD) != 0) {
+                continue;
+            }
+
+            const std::uint32_t at = moby_at(moby.slot);
+
+            if (!in_ram(at, kMobyBytes)) {
+                continue;
+            }
+
+            starts.push_back(read<std::uint32_t>(at + kMobyPvars));
+
+            if (moby.key < 0 && at != hero_moby()) {
+                m_slots[at] = moby.slot;
+            }
+        }
+
+        std::sort(starts.begin(), starts.end());
+
+        for (const openrac_moby& moby : mobys) {
+            const std::uint32_t at = moby_at(moby.slot);
+
+            if ((moby.flags & OPENRAC_MOBY_DEAD) != 0 || !in_ram(at, kMobyBytes)) {
+                continue;
+            }
+
+            const std::uint32_t data = read<std::uint32_t>(at + kMobyPvars);
+            std::uint32_t size = moby.key < 0 ? kSpawnedPvars : kPvarsMost;
+            const auto next = std::upper_bound(starts.begin(), starts.end(), data);
+
+            if (next != starts.end()) {
+                size = std::min(size, *next - data);
+            }
+
+            m_bytes[at] = in_ram(data, size) ? size : 0u;
+
+            for (std::uint32_t off = 0; in_ram(data, size) && off + 4u <= size; off += 4u) {
+                name(at, read<std::uint32_t>(data + off));
+            }
+
+            // One made for another belongs to it, whether its owner's data names it or not.
+            if (m_slots.count(at) != 0) {
+                const auto parent = read<std::uint32_t>(at + kMobyParent);
+
+                if (in_ram(parent, kMobyBytes)) {
+                    name(parent, at);
+                }
+            }
+        }
+    }
+
+    // The slots of the parts of the moby in `slot`, and of their own. False when something else
+    // uses one too, so that neither may go.
+    bool of(int slot, std::vector<int>& out) const {
+        std::vector<std::uint32_t> all{moby_at(slot)};
+
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const auto it = m_named.find(all[i]);
+
+            for (const std::uint32_t part : it != m_named.end() ? it->second : kNone) {
+                if (std::find(all.begin(), all.end(), part) == all.end()) {
+                    all.push_back(part);
+                }
+            }
+        }
+
+        for (const auto& [owner, parts] : m_named) {
+            if (std::find(all.begin(), all.end(), owner) != all.end()) {
+                continue;
+            }
+
+            for (const std::uint32_t part : parts) {
+                if (std::find(all.begin(), all.end(), part) != all.end()) {
+                    return false;
+                }
+            }
+        }
+
+        for (std::size_t i = 1; i < all.size(); ++i) {
+            out.push_back(m_slots.at(all[i]));
+        }
+
+        return true;
+    }
+
+    // How long the data of the moby at `moby` may be: it ends where another's begins.
+    std::uint32_t bytes(std::uint32_t moby) const {
+        const auto it = m_bytes.find(moby);
+        return it != m_bytes.end() ? it->second : 0u;
+    }
+
+private:
+    void name(std::uint32_t owner, std::uint32_t part) {
+        if (owner != part && m_slots.count(part) != 0) {
+            m_named[owner].push_back(part);
+        }
+    }
+
+    inline static const std::vector<std::uint32_t> kNone{};
+    std::map<std::uint32_t, int> m_slots;                         // The spawned mobys.
+    std::map<std::uint32_t, std::uint32_t> m_bytes;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> m_named;  // By who names them.
+};
+
+// Whether no other enemy the level placed stands near `moby`.
+bool stands_alone(const openrac_moby& moby, const std::vector<openrac_moby>& placed) {
+    return std::none_of(placed.begin(), placed.end(), [&](const openrac_moby& other) {
+        const float x = other.position[0] - moby.position[0];
+        const float y = other.position[1] - moby.position[1];
+        const float z = other.position[2] - moby.position[2];
+        return other.slot != moby.slot && x * x + y * y + z * z < kLoneDistance * kLoneDistance;
+    });
+}
+
+// ---- The waves' enemies ----
+
+Place place_of(std::uint32_t moby) {
+    return {
+        read<float>(moby + kMobyPosition), read<float>(moby + kMobyPosition + 4u),
+        read<float>(moby + kMobyPosition + 8u)
+    };
+}
+
+float flat_distance(const Place& a, const Place& b) {
+    return std::hypot(a.x - b.x, a.y - b.y);
+}
+
+int ticks(double seconds) {
+    return static_cast<int>(seconds * state().disc->ticks_per_second);
+}
+
+bool still_there(std::uint32_t moby, int oclass) {
+    return moby_class(moby) == oclass && read<std::uint8_t>(moby + kMobyState) < kStateGone;
+}
+
+void hold(const Reserve::Piece& piece) {
+    write<std::uint16_t>(
+        piece.moby + kMobyFlags,
+        static_cast<std::uint16_t>((piece.flags | kFlagHidden | kFlagNoUpdate) & ~kFlagsTarget)
+    );
+    write<std::uint8_t>(piece.moby + kMobyInView, 0);
+    write<std::uint32_t>(piece.moby + kMobyCollision, 0);
+}
+
+// The game's own step after it moves a moby: its matrix, its bounds, and what it may touch.
+void settle(std::uint32_t moby) {
+    if (void* place = state().mod->api().function(state().disc->place_moby)) {
+        reinterpret_cast<void (*)(std::uint32_t)>(place)(moby);
+    }
+}
+
+// Moves a held enemy to `to`, and every place its data has for its home along, or it would walk
+// back to where the level put it.
+void move_reserve(const Reserve& reserve, const Place& to) {
+    const auto near = [](const Place& a, const Place& b) {
+        return flat_distance(a, b) < kHomeReach && std::fabs(a.z - b.z) < kHomeReach;
+    };
+
+    for (const Reserve::Piece& piece : reserve.pieces) {
+        const Place was = place_of(piece.moby);
+        write<float>(piece.moby + kMobyPosition, was.x + to.x - reserve.at.x);
+        write<float>(piece.moby + kMobyPosition + 4u, was.y + to.y - reserve.at.y);
+        write<float>(piece.moby + kMobyPosition + 8u, was.z + to.z - reserve.at.z);
+        const auto data = read<std::uint32_t>(piece.moby + kMobyPvars);
+
+        // The game keeps places in sixteen bytes, on a multiple of sixteen.
+        for (std::uint32_t off = 0; in_ram(data, piece.bytes) && off + 16u <= piece.bytes;
+             off += 16u) {
+            const Place p{
+                read<float>(data + off), read<float>(data + off + 4u), read<float>(data + off + 8u)
+            };
+
+            if (near(p, reserve.home) || near(p, reserve.at)) {
+                write<float>(data + off, to.x);
+                write<float>(data + off + 4u, to.y);
+                write<float>(data + off + 8u, to.z);
+            }
+        }
+    }
+}
+
+void release(const Reserve& reserve, const Place& to, const Place& hero) {
+    move_reserve(reserve, to);
+    write<float>(
+        reserve.pieces[0].moby + kMobyYaw, std::atan2(hero.y - to.y, hero.x - to.x)
+    );
+
+    for (const Reserve::Piece& piece : reserve.pieces) {
+        write<std::uint16_t>(piece.moby + kMobyFlags, piece.flags);
+        write<std::uint32_t>(piece.moby + kMobyCollision, piece.collision);
+        settle(piece.moby);
+    }
+}
+
+// Chance, 0 to 1: evenly spread, so that nothing comes in a row for long.
+double roll() {
+    state().chance = std::fmod(state().chance + 0.6180339887, 1.0);
+    return state().chance;
+}
+
+// Reads its health. True when a hit took some.
+bool read_health(State::OneSpecial& one) {
+    const auto now = one.block != 0 ? read<float>(one.block + kBlockHealth) : 0.0f;
+
+    if (!std::isfinite(now) || now > 1e6f) {
+        one.block = 0;
+        return false;
+    }
+
+    const double before = one.health;
+    one.health = std::max(0.0, static_cast<double>(now));
+    one.full = std::max(one.full, one.health);
+    return one.health < before;
+}
+
+// The health bar: of the special enemy hit last, or the nearest.
+void update_bar() {
+    HealthBar& bar = state().bar;
+    const std::uint32_t moby = hero_moby();
+    State::OneSpecial* hit = nullptr;
+    State::OneSpecial* nearest = nullptr;
+    State::OneSpecial* kept = nullptr;
+    float least = kBarNear;
+
+    if (in_ram(moby, kMobyBytes)) {
+        const Place hero = place_of(moby);
+
+        for (State::OneSpecial& one : state().specials) {
+            const float away = flat_distance(place_of(one.moby), hero);
+
+            if (read_health(one)) {
+                hit = &one;
+            }
+
+            if (one.moby == state().barred && away < kBarFar) {
+                kept = &one;
+            }
+
+            if (away < least) {
+                least = away;
+                nearest = &one;
+            }
+        }
+    }
+
+    // A hit ends the announcement, which has the name too.
+    if (hit != nullptr && state().shown_special >= 0) {
+        state().incoming_ticks = std::min(state().incoming_ticks, ticks(kFadeSeconds));
+    }
+
+    State::OneSpecial* one = hit != nullptr ? hit : kept != nullptr ? kept : nearest;
+    const bool announced = state().incoming_ticks > ticks(kFadeSeconds) && state().shown_special >= 0;
+
+    if (one != nullptr && one != kept && (hit != nullptr || (!announced && !bar.on()))) {
+        const SpecialKind& special = kSpecialKinds[one->kind];
+        state().barred = one->moby;
+        bar.open(special.name, special.colour, one->full > 0.0, 1.0);
+        kept = one;
+    }
+
+    if (kept != nullptr && bar.on()) {
+        const double share = kept->full > 0.0 ? kept->health / kept->full : 1.0;
+        bar.known = kept->full > 0.0;
+
+        if (kept == hit) {
+            bar.hit(share);
+        } else {
+            bar.share = share;
+        }
+    } else if (bar.on()) {
+        bar.leave();
+        state().barred = 0;
+    }
+
+    bar.step(1.0 / state().disc->ticks_per_second);
+}
+
+// Makes a released enemy a special one: its size, bolts, hits and look. Its health is in post_hit.
+void make_special(const Reserve& reserve, int kind) {
+    const SpecialKind& special = kSpecialKinds[kind];
+    const Reserve::Piece& self = reserve.pieces[0];
+
+    for (const Reserve::Piece& piece : reserve.pieces) {
+        write<float>(
+            piece.moby + kMobyScale,
+            read<float>(piece.moby + kMobyScale) * static_cast<float>(special.size)
+        );
+        state().mod->moby_material(
+            piece.moby, OPENRAC_MOBY_MATERIAL_ENERGY_AT(8), special.colour
+        );
+    }
+
+    write<std::int16_t>(
+        self.moby + kMobyBolts,
+        static_cast<std::int16_t>(
+            std::min(30000, read<std::int16_t>(self.moby + kMobyBolts) * special.bolts)
+        )
+    );
+
+    // What its hits take, where its data has it in the usual block.
+    const auto data = read<std::uint32_t>(self.moby + kMobyPvars);
+    std::uint32_t found = 0;
+
+    if ((self.flags & kFlagHasBlocks) != 0 && in_ram(data, self.bytes) && self.bytes >= 4u) {
+        const auto block = read<std::uint32_t>(data);
+
+        if (block >= data && block + kBlockDamage + kBlockDamages <= data + self.bytes) {
+            found = block;
+
+            for (std::uint32_t i = 0; i < kBlockDamages; ++i) {
+                const std::uint32_t at = block + kBlockDamage + i;
+                write<std::uint8_t>(
+                    at, static_cast<std::uint8_t>(std::min(
+                            255.0, std::ceil(read<std::uint8_t>(at) * special.damage)
+                        ))
+                );
+            }
+        }
+    }
+
+    state().specials.push_back({self.moby, self.oclass, kind, found});
+    read_health(state().specials.back());
+}
+
+// Holds the copies in `copies` (each one's slot and its original's place) for the waves.
+void keep_reserves(const std::vector<std::pair<int, Place>>& copies) {
+    if (copies.empty()) {
+        return;
+    }
+
+    const Parts parts(state().mod->moby_list());
+
+    for (const auto& [slot, home] : copies) {
+        const std::uint32_t moby = moby_at(slot);
+        std::vector<int> slots{slot};
+
+        // One that waits for the level to wake it, or that shares a part, stays an ordinary extra.
+        if (!in_ram(moby, kMobyBytes)
+            || (read<std::uint16_t>(moby + kMobyFlags) & kFlagNoUpdate) != 0
+            || !parts.of(slot, slots)) {
+            continue;
+        }
+
+        Reserve reserve;
+        reserve.home = home;
+        reserve.at = place_of(moby);
+
+        for (const int part : slots) {
+            const std::uint32_t at = moby_at(part);
+            reserve.pieces.push_back(
+                {at, moby_class(at), parts.bytes(at), read<std::uint16_t>(at + kMobyFlags),
+                 read<std::uint32_t>(at + kMobyCollision)}
+            );
+        }
+
+        for (const Reserve::Piece& piece : reserve.pieces) {
+            hold(piece);
+        }
+
+        state().reserves.push_back(std::move(reserve));
+    }
+}
+
+void set_enemy_count(int level) {
+    const openrac_api& api = state().mod->api();
+    openrac_mod* handle = state().mod->handle();
+    const Values& values = state().values;
+
+    state().lone.clear();
+    state().reserves.clear();
+    state().sent.clear();
+    state().pacer.reset();
+    state().sending = false;
+    state().incoming_ticks = 0;
+    state().specials.clear();
+    state().bar = HealthBar{};
+    state().barred = 0;
+    state().next_special = -1;
+    state().special_due = false;
+    state().last_dead = 0;
+
+    if (!state().waves && !state().director.settings().enemy_count) {
+        return;
+    }
+
+    struct Enemy {
+        int slot;
+        int most;  // Copies, 0 for an enemy that may only be left out.
+        int group;
+        Place home;
+    };
+
+    std::vector<Enemy> enemies;
+    std::vector<openrac_moby> placed;  // Every enemy, as the level put it.
+    std::vector<int> fixed;            // The slots of those that stay as many as they are.
+    int untested = 0;
+    int scripted = 0;
+    int special = 0;
+
+    // Every enemy the level placed, by what OpenRAC says of it.
+    const std::vector<openrac_moby> mobys = state().mod->moby_list();
+
+    for (const openrac_moby& moby : mobys) {
+        if (moby.key < 0 || (moby.flags & OPENRAC_MOBY_DEAD) != 0) {
+            continue;
+        }
+
+        if (is_enemy(moby_at(moby.slot))) {
+            placed.push_back(moby);
+        }
+
+        const int verdict = api.moby_copy_check(handle, moby.slot);
+
+        // Needed by a script, a door, a wave or an arena; or a boss, a turret or a spawner.
+        if (verdict == OPENRAC_COPY_SCRIPTED) {
+            ++scripted;
+
+            // Only the level's ordinary enemies: never an arena's or an unknown one.
+            if (spawn_entry(level, moby.oclass) != nullptr) {
+                fixed.push_back(moby.slot);
+            }
+        } else if (verdict == OPENRAC_COPY_LISTED || verdict == OPENRAC_COPY_NO_ROOM) {
+            ++special;
+        }
+
+        if (verdict != OPENRAC_COPY_OK) {
+            continue;
+        }
+
+        const SpawnEntry* entry = spawn_entry(level, moby.oclass);
+
+        if (entry == nullptr) {
+            ++untested;
+
+            if (!state().all_enemies) {
+                continue;
+            }
+        }
+
+        const int most = entry != nullptr ? entry->most : no_copy(level, moby.oclass) ? 0 : 1;
+        enemies.push_back({moby.slot, most, moby_group(moby.slot),
+                           {moby.position[0], moby.position[1], moby.position[2]}});
+    }
+
+    int made = 0;
+    int left_out = 0;
+    Accumulator share;
+    std::vector<int> got(enemies.size(), 0);  // Copies of each so far.
+
+    // Copies for the waves, each enemy's first before anyone's second.
+    const auto make_reserves = [&] {
+        std::vector<std::pair<int, Place>> copies;
+
+        for (int round = 0; state().waves && !in_space() && round < kReservesEach; ++round) {
+            for (std::size_t i = 0; i < enemies.size() && pool_has_room()
+                                    && copies.size() < static_cast<std::size_t>(kReservesMost);
+                 ++i) {
+                const int copy =
+                    round < enemies[i].most ? api.moby_copy(handle, enemies[i].slot, got[i] + round)
+                                            : -1;
+
+                if (copy >= 0) {
+                    copies.emplace_back(copy, enemies[i].home);
+                }
+            }
+        }
+
+        keep_reserves(copies);
+    };
+
+    // The easy way they are made first, while every original is there.
+    if (values.fewer_enemies > 0.0) {
+        make_reserves();
+    }
+
+    if (values.fewer_enemies > 0.0) {
+        std::array<int, 256> gone{};
+        const Parts all_parts(mobys);
+
+        for (const Enemy& enemy : enemies) {
+            if (share.take(values.fewer_enemies) == 0) {
+                continue;
+            }
+
+            // A squad always keeps someone.
+            const bool last = enemy.group != kNoGroup
+                              && std::count_if(
+                                     enemies.begin(), enemies.end(),
+                                     [&](const Enemy& other) { return other.group == enemy.group; }
+                                 ) - gone[static_cast<std::size_t>(enemy.group)] <= 1;
+
+            std::vector<int> parts;
+
+            // Its gun goes with it, or it would hang in the air.
+            if (!last && all_parts.of(enemy.slot, parts)
+                && api.moby_kill(handle, enemy.slot) == OPENRAC_HOOK_OK) {
+                for (const int part : parts) {
+                    api.moby_kill(handle, part);
+                }
+
+                ++gone[static_cast<std::size_t>(enemy.group)];
+                ++left_out;
+            }
+        }
+    } else if (values.extra_enemies > 0.0) {
+        std::vector<int> wanted;
+        int rounds = 0;
+
+        for (const Enemy& enemy : enemies) {
+            wanted.push_back(std::min(enemy.most, share.take(values.extra_enemies)));
+            rounds = std::max(rounds, wanted.back());
+        }
+
+        // Everyone's first copy before anyone's second, while there is room.
+        for (int index = 0; index < rounds; ++index) {
+            for (std::size_t i = 0; i < enemies.size() && pool_has_room(); ++i) {
+                if (index < wanted[i] && api.moby_copy(handle, enemies[i].slot, index) >= 0) {
+                    ++made;
+                    ++got[i];
+                }
+            }
+        }
+
+        // Allowed, but with no clear spot beside it (in water, on a ledge).
+        for (std::size_t i = 0; i < enemies.size(); ++i) {
+            if (wanted[i] > 0 && got[i] == 0) {
+                fixed.push_back(enemies[i].slot);
+            }
+        }
+    }
+
+    if (values.fewer_enemies <= 0.0) {
+        make_reserves();
+    }
+
+    for (const openrac_moby& moby : placed) {
+        const bool stays = std::find(fixed.begin(), fixed.end(), moby.slot) != fixed.end();
+
+        if (stays && stands_alone(moby, placed)) {
+            state().lone.push_back({moby_at(moby.slot), moby.oclass});
+            const bool by_script =
+                api.moby_copy_check(handle, moby.slot) == OPENRAC_COPY_SCRIPTED;
+            char text[160];
+            std::snprintf(
+                text, sizeof text, "lone enemy made tougher: class %d at %.0f %.0f %.0f (%s)",
+                moby.oclass, moby.position[0], moby.position[1], moby.position[2],
+                by_script ? "scripted" : "no room for a copy"
+            );
+            state().mod->info(text);
+        }
+    }
+
+    state().mod->info(
+        "level " + std::to_string(level) + ": " + std::to_string(enemies.size())
+        + " enemies can change (" + std::to_string(made) + " added, " + std::to_string(left_out)
+        + " left out); " + std::to_string(untested) + " untested"
+        + (state().all_enemies ? " included" : " left alone") + ", " + std::to_string(scripted)
+        + " scripted, " + std::to_string(special) + " bosses and special, "
+        + std::to_string(state().lone.size()) + " alone and tougher, "
+        + std::to_string(state().reserves.size()) + " held back for waves"
+    );
+}
+
+// ---- The arenas ----
+
+// Finds the level's arena and its rounds, and what the game has in them.
+void find_arena(int level) {
+    state().arena = nullptr;
+    state().rounds.clear();
+    state().waiting = {};
+    const Arena* arena = nullptr;
+
+    for (const Arena& one : kArenas) {
+        if (one.level == level) {
+            arena = &one;
+        }
+    }
+
+    if (arena == nullptr) {
+        return;
+    }
+
+    const std::vector<openrac_moby> mobys = state().mod->moby_list();
+    std::uint32_t controller = 0;
+
+    for (const openrac_moby& moby : mobys) {
+        if (moby.oclass == arena->controller && (moby.flags & OPENRAC_MOBY_DEAD) == 0) {
+            controller = moby_at(moby.slot);
+        }
+    }
+
+    const auto data = in_ram(controller, kMobyBytes) ? read<std::uint32_t>(controller + kMobyPvars) : 0u;
+
+    if (!in_ram(data, arena->wave + 2u)) {
+        state().mod->warn("the arena was not found: its rounds stay as they are");
+        return;
+    }
+
+    // The table is somewhere else on each disc, and known by its challenges' numbers of rounds.
+    const std::uint32_t about = state().mod->relocate_level(level, arena->table);
+    std::uint32_t table = 0;
+
+    for (std::uint32_t off = 0; table == 0 && off <= kTableSearch; off += 4u) {
+        for (const std::uint32_t at : {about + off, about - off}) {
+            bool all = in_ram(at, 4u * static_cast<std::uint32_t>(arena->challenges));
+
+            for (int i = 0; all && i < arena->challenges; ++i) {
+                const auto challenge = read<std::uint32_t>(at + 4u * static_cast<std::uint32_t>(i));
+                all = in_ram(challenge, 0x18u) && read<std::int16_t>(challenge) == arena->rounds[i]
+                      && in_ram(
+                          read<std::uint32_t>(challenge + kChallengeRounds),
+                          arena->round_bytes * static_cast<std::uint32_t>(arena->rounds[i])
+                      );
+            }
+
+            if (all) {
+                table = at;
+                break;
+            }
+        }
+    }
+
+    if (table == 0) {
+        state().mod->warn("the arena's rounds were not found: they stay as they are");
+        return;
+    }
+
+    for (int i = 0; i < arena->challenges; ++i) {
+        const auto challenge = read<std::uint32_t>(table + 4u * static_cast<std::uint32_t>(i));
+        const auto rounds = read<std::uint32_t>(challenge + kChallengeRounds);
+
+        for (int r = 0; r < arena->rounds[i]; ++r) {
+            Round round;
+            round.at = rounds + arena->round_bytes * static_cast<std::uint32_t>(r);
+            round.left_alone = (arena->limited >> i & 1u) != 0
+                               || (arena->cage != 0 && read<std::uint8_t>(round.at + arena->cage) != 0);
+
+            for (int kind = 0; kind < arena->kinds; ++kind) {
+                round.counts[static_cast<std::size_t>(kind)] =
+                    read<std::int16_t>(round.at + 2u * static_cast<std::uint32_t>(kind));
+            }
+
+            state().rounds.push_back(round);
+        }
+    }
+
+    const int group = read<std::int32_t>(data + arena->group);
+    std::string text;
+
+    for (int kind = 0; kind < arena->kinds; ++kind) {
+        for (const openrac_moby& moby : mobys) {
+            state().waiting[static_cast<std::size_t>(kind)] +=
+                moby.oclass == arena->classes[kind] && (moby.flags & OPENRAC_MOBY_DEAD) == 0
+                && moby_group(moby.slot) == group;
+        }
+
+        text += (kind > 0 ? ", " : "") + std::to_string(state().waiting[static_cast<std::size_t>(kind)]);
+    }
+
+    state().arena = arena;
+    state().arena_moby = controller;
+    state().mod->info(
+        "arena: " + std::to_string(state().rounds.size()) + " rounds; the most of each kind at once: "
+        + text
+    );
+}
+
+bool arena_fights() {
+    if (state().arena == nullptr || !still_there(state().arena_moby, state().arena->controller)) {
+        return false;
+    }
+
+    const int now = read<std::uint8_t>(state().arena_moby + kMobyState);
+    return now == kArenaFights || now == kArenaCageFights;
+}
+
+// Puts the difficulty's numbers in every round but the one being fought: the game ends a round when
+// exactly as many came as it says.
+void set_rounds() {
+    const Arena* arena = state().arena;
+
+    if (arena == nullptr || !still_there(state().arena_moby, arena->controller)) {
+        return;
+    }
+
+    std::uint32_t fought = 0;
+
+    if (arena_fights()) {
+        const auto data = read<std::uint32_t>(state().arena_moby + kMobyPvars);
+        const int challenge = read<std::int16_t>(data + arena->challenge);
+        const int wave = read<std::int16_t>(data + arena->wave);
+        int first = 0;
+
+        // Not known which: none is touched.
+        if (challenge < 0 || challenge >= arena->challenges || wave < 0
+            || wave >= arena->rounds[challenge]) {
+            return;
+        }
+
+        for (int i = 0; i < challenge; ++i) {
+            first += arena->rounds[i];
+        }
+
+        fought = state().rounds[static_cast<std::size_t>(first + wave)].at;
+    }
+
+    const bool change = state().arenas && state().director.settings().enemy_count;
+    const double extra = change ? state().values.extra_enemies : 0.0;
+    const double fewer = change ? state().values.fewer_enemies : 0.0;
+
+    for (const Round& round : state().rounds) {
+        if (round.at == fought || round.left_alone) {
+            continue;
+        }
+
+        for (int kind = 0; kind < arena->kinds; ++kind) {
+            const auto k = static_cast<std::size_t>(kind);
+            const auto count = static_cast<std::int16_t>(
+                arena_count(round.counts[k], state().waiting[k], extra, fewer)
+            );
+            const std::uint32_t at = round.at + 2u * static_cast<std::uint32_t>(kind);
+
+            if (read<std::int16_t>(at) != count) {
+                write<std::int16_t>(at, count);
+            }
+        }
+    }
+}
+
+// Another save, or a new game: its own difficulty, or the original game's.
+void save_changed() {
+    double level = 0.0;
+    decode_level(state().mod->save_data(), level);
+    const Settings settings = state().director.settings();
+    state().director = Director{};
+    state().director.configure(settings);
+    state().director.set_level(level);
+    state().saved_level = state().director.own_level();
+    state().shown_tier = state().director.tier();
+    state().rank = -1;
+    refresh_values();
+}
+
+template <class Original>
+std::int32_t level_load(Original original, std::int32_t load, std::int32_t resume) {
+    const std::int32_t next = original(load, resume);
+    const int level = state().mod->loaded_level();
+
+    if (level < 0) {
+        return next;
+    }
+
+    // From the title: the save's difficulty, before its first enemies are counted.
+    if (state().played_level < 0) {
+        save_changed();
+    }
+
+    // The same level again from play: a death the health did not show (a fall).
+    if (load == 0 && resume != 0 && level == state().played_level) {
+        count_death();
+    }
+
+    state().played_level = level;
+    state().was_playing = false;
+    state().dead = false;
+    state().health = 0;
+    refresh_values();
+    find_arena(level);
+    set_rounds();
+    set_enemy_count(level);
+    return next;
+}
+
+// ---- Each tick ----
+
+// ---- The waves ----
+
+// The floor under (or just over) `at`, put in `at`. False for none, a wall or a steep one.
+bool floor_at(Place& at, float reach, int& surface) {
+    const float from[3] = {at.x, at.y, at.z + reach};
+    const float to[3] = {at.x, at.y, at.z - reach};
+    openrac_line_hit hit{};
+
+    if (!state().mod->collision_line(from, to, hit, OPENRAC_LINE_LEVEL) || hit.hit == 0
+        || hit.normal[2] < kFlat) {
+        return false;
+    }
+
+    at.z = hit.point[2];
+    surface = hit.surface;
+    return true;
+}
+
+// The way from Ratchet's floor `from` out to `far` units along the turn `turn`: floor of his own
+// kind, or of the enemy's own `home`, all along (no water, lava or drop) and no wall. Its end is put in `out`.
+bool open_way(const Place& from, int surface, int home, float turn, float far, Place& out) {
+    const int steps = std::max(1, static_cast<int>(std::ceil(far / kStep)));
+    const float along = far / static_cast<float>(steps);
+    Place last = from;
+
+    for (int i = 0; i < steps; ++i) {
+        Place next{last.x + along * std::cos(turn), last.y + along * std::sin(turn), last.z};
+        int kind = -1;
+
+        if (!floor_at(next, kStepHeight, kind) || (kind != surface && kind != home)) {
+            return false;
+        }
+
+        const float a[3] = {last.x, last.y, last.z + kEyeHeight};
+        const float b[3] = {next.x, next.y, next.z + kEyeHeight};
+        openrac_line_hit hit{};
+
+        if (!state().mod->collision_line(a, b, hit, OPENRAC_LINE_LEVEL) || hit.hit != 0) {
+            return false;
+        }
+
+        last = next;
+    }
+
+    out = last;
+    return std::fabs(out.z - from.z) <= kLevelWith;
+}
+
+// Whether an arena challenge with a clock or counted shots runs: nothing is given in one.
+bool arena_limits() {
+    if (!arena_fights()) {
+        return false;
+    }
+
+    const int challenge = read<std::int16_t>(
+        read<std::uint32_t>(state().arena_moby + kMobyPvars) + state().arena->challenge
+    );
+    return challenge >= 0 && challenge < state().arena->challenges
+           && (state().arena->limited >> challenge & 1u) != 0;
+}
+
+// Makes `count` health orbs around `at`. Returns how many there were room for.
+int drop_orbs(const Place& at, int count) {
+    const openrac_api& api = state().mod->api();
+    int made = 0;
+
+    for (int i = 0; i < count && pool_has_room(); ++i) {
+        const float turn = 6.2831853f * static_cast<float>(i) / static_cast<float>(count);
+        const float out = count > 1 ? 0.8f : 0.0f;
+        openrac_moby pose{};
+        pose.size = sizeof pose;
+        pose.position[0] = at.x + out * std::cos(turn);
+        pose.position[1] = at.y + out * std::sin(turn);
+        pose.position[2] = at.z + 0.6f;
+        const int slot = api.moby_spawn(state().mod->handle(), kOrb, &pose);
+
+        // No nanotech crates in this level, so no orbs either.
+        if (slot < 0) {
+            break;
+        }
+
+        const std::uint32_t orb = moby_at(slot);
+        const auto data = read<std::uint32_t>(orb + kMobyPvars);
+        write<std::uint32_t>(orb + kMobyParent, orb);
+        write<std::uint32_t>(orb + kMobyCollision, 0);
+        write<std::uint8_t>(orb + kMobyUpdateRange, kOrbRange);
+        write<std::uint16_t>(
+            orb + kMobyFlags,
+            static_cast<std::uint16_t>(read<std::uint16_t>(orb + kMobyFlags) | kOrbFlags)
+        );
+
+        if (in_ram(data, kSpawnedPvars)) {
+            write<std::uint8_t>(data + kOrbPurple, 0);
+        }
+
+        // The game's from here on.
+        api.moby_drive(state().mod->handle(), slot, 0);
+        ++made;
+    }
+
+    return made;
+}
+
+// Which gun to drop ammo for: the emptier, the likelier. -1 when all are full.
+int emptiest_gun() {
+    std::array<double, kItems> want{};
+    double sum = 0.0;
+
+    for (int item = 0; item < kItems; ++item) {
+        const int row = item_row(item);
+        const int most = owned(item) ? ammo_max(row) : 0;
+        const bool never = std::find(std::begin(kNoDrops), std::end(kNoDrops), item)
+                           != std::end(kNoDrops);
+
+        if (most <= 0 || never
+            || read<std::uint16_t>(
+                   at(state().disc->weapon_table) + static_cast<std::uint32_t>(row) * kRowBytes
+                   + kRowPickup
+               ) == 0) {
+            continue;
+        }
+
+        const double empty =
+            1.0 - std::clamp(static_cast<double>(read<std::int32_t>(ammo_address(item))) / most, 0.0, 1.0);
+        want[static_cast<std::size_t>(item)] = empty * empty;
+        sum += empty * empty;
+    }
+
+    double left = roll() * sum;
+    int last = -1;
+
+    for (int item = 0; item < kItems; ++item) {
+        const double one = want[static_cast<std::size_t>(item)];
+
+        if (one > 0.0) {
+            last = item;
+            left -= one;
+
+            if (left < 0.0) {
+                break;
+            }
+        }
+    }
+
+    return last;
+}
+
+// What an enemy drops besides its bolts, as it dies: by how badly it is needed, and always
+// something from a special one.
+void drop_for(std::uint32_t enemy) {
+    const std::uint32_t moby = hero_moby();
+    int special = -1;
+
+    if (const State::OneSpecial* one = special_at(enemy)) {
+        special = one->kind;
+        state().mod->info(std::string("special down: ") + kSpecialKinds[special].name);
+
+        if (one->moby == state().barred) {
+            state().bar.beaten(kSpecialKinds[special].last);
+            state().barred = 0;
+        }
+
+        state().specials.erase(
+            state().specials.begin() + (one - state().specials.data())
+        );
+    }
+
+    if ((!state().drops && special < 0) || (enemy == state().last_dead && state().last_dead_ticks > 0)
+        || !in_ram(moby, kMobyBytes) || hero_health() <= 0 || arena_limits()) {
+        return;
+    }
+
+    state().last_dead = enemy;
+    state().last_dead_ticks = ticks(5.0);
+    const int max_health = std::max(1, read<std::int32_t>(at(state().disc->max_health)));
+    const double health = std::clamp(static_cast<double>(hero_health()) / max_health, 0.0, 1.0);
+    const double ammo = ammo_reserve();
+    const double ease =
+        drop_ease(state().director.level(), state().director.settings().strength);
+    int health_drops = 0;
+    int ammo_drops = 0;
+
+    if (state().drops) {
+        health_drops = state().health_drops.take(drop_rate(health, kHealthFrom, kHealthMost, ease));
+        ammo_drops = state().ammo_drops.take(drop_rate(ammo, kAmmoFrom, kAmmoMost, ease));
+    }
+
+    if (special >= 0) {
+        health_drops += health < 1.0 ? special == kCourier ? 2 : 1 : 0;
+        ammo_drops += special == kCourier ? 3 : 1;
+    }
+
+    const bool clank = moby_class(moby) == kClankHeroClass;
+    Place place = place_of(enemy);
+    Place floor = place;
+    int surface = -1;
+
+    // Too far off, or over nothing: lost.
+    if ((health_drops <= 0 && ammo_drops <= 0) || flat_distance(place, place_of(moby)) > kDropNear
+        || !floor_at(floor, kDeepest, surface)) {
+        return;
+    }
+
+    const int made = health_drops > 0 ? drop_orbs(floor, clank ? 1 : health_drops * orbs(max_health)) : 0;
+    std::string guns;
+    void* spawn = clank ? nullptr : state().mod->api().function(state().disc->spawn_ammo);
+
+    for (int i = 0; spawn != nullptr && i < ammo_drops && pool_has_room(); ++i) {
+        const int item = emptiest_gun();
+
+        // Its own place, where the game's crates have theirs.
+        if (item >= 0
+            && reinterpret_cast<std::uint32_t (*)(std::uint32_t, std::int32_t, std::int32_t, std::int32_t)>(
+                   spawn
+               )(enemy + kMobyPosition, item, -1, 0) != 0) {
+            guns += " " + std::to_string(item);
+        }
+    }
+
+    char text[160];
+    std::snprintf(
+        text, sizeof text, "drop: %d health orbs of %d, ammo for items%s (health %.0f%%, ammo %.0f%%)",
+        made, health_drops > 0 ? health_drops * orbs(max_health) : 0, guns.empty() ? " none" : guns.c_str(),
+        100.0 * health, 100.0 * ammo
+    );
+    state().mod->info(text);
+}
+
+// The held enemy whose own ground is nearest to Ratchet, or -1.
+int nearest_reserve(const Place& hero) {
+    int best = -1;
+    float least = kReserveNear;
+
+    for (std::size_t i = 0; i < state().reserves.size(); ++i) {
+        const Place& home = state().reserves[i].home;
+        const float away = flat_distance(home, hero);
+
+        if (std::fabs(home.z - hero.z) <= kLevelWith && away < least) {
+            least = away;
+            best = static_cast<int>(i);
+        }
+    }
+
+    return best;
+}
+
+// Looks at a few spots for the next enemy of the wave. True once it came or none is left to try.
+bool send_one(const Place& hero) {
+    const int which = nearest_reserve(hero);
+    Place floor = hero;
+    int surface = -1;
+
+    if (which < 0 || !floor_at(floor, kLevelWith, surface)) {
+        state().pacer.nobody();
+        return true;
+    }
+
+    // One that flies comes as high over the floor as the level had it.
+    const Place& own = state().reserves[static_cast<std::size_t>(which)].at;
+    Place below = own;
+    int home_surface = surface;
+    const float height =
+        floor_at(below, kDeepest, home_surface) ? std::clamp(own.z - below.z, 0.0f, kDeepest) : 0.0f;
+
+    float eye[3] = {hero.x, hero.y, hero.z};
+    state().mod->camera_position(eye);
+    const float ahead = std::atan2(hero.y - eye[1], hero.x - eye[0]);
+
+    for (int n = 0; n < kTriesPerTick; ++n) {
+        const int attempt = state().spot_try++;
+
+        if (attempt >= kSpotTries) {
+            state().pacer.nobody();
+            return true;
+        }
+
+        // The first half behind the camera, the rest all round him; near and far by turns.
+        const bool behind = attempt < kSpotTries / 2;
+        const float share = std::fmod(state().spot_turn + 0.618034f * static_cast<float>(attempt), 1.0f);
+        const float turn = behind ? ahead + 3.14159265f + (share - 0.5f) * 1.6f : share * 6.2831853f;
+        const float far = kSpotNear
+                          + (kSpotFar - kSpotNear)
+                                * std::fmod(static_cast<float>(attempt) * 0.381966f, 1.0f);
+        Place spot;
+
+        if (!open_way(floor, surface, home_surface, turn, far, spot)
+            || std::any_of(state().sent.begin(), state().sent.end(), [&](const Sent& other) {
+                   return other.ticks > 0 && flat_distance(other.from, spot) < kSpotGap;
+               })) {
+            continue;
+        }
+
+        spot.z += height;
+        const Reserve reserve = std::move(state().reserves[static_cast<std::size_t>(which)]);
+        state().reserves.erase(state().reserves.begin() + which);
+        release(reserve, spot, hero);
+        const Reserve::Piece& self = reserve.pieces[0];
+        state().sent.push_back({self.moby, self.oclass, spot, ticks(kReportSeconds)});
+        state().spot_turn = std::fmod(state().spot_turn + 0.27f, 1.0f);
+
+        if (state().pacer.sent() == 0) {
+            const int kind = state().next_special;
+            state().next_special = -1;
+            state().shown_special = kind;
+            state().incoming_ticks = ticks(kind >= 0 ? kSpecialSeconds : kIncomingSeconds);
+
+            if (kind >= 0) {
+                make_special(reserve, kind);
+                char text[120];
+                std::snprintf(
+                    text, sizeof text, "special: %s, health %.0f%s", kSpecialKinds[kind].name,
+                    state().specials.back().full,
+                    state().specials.back().block == 0 ? " (unknown: no health bar)" : ""
+                );
+                state().mod->info(text);
+            }
+        }
+
+        state().pacer.came();
+        char text[160];
+        std::snprintf(
+            text, sizeof text, "wave: enemy %d, class %d, at %.0f %.0f %.0f, %.0f from you and %.0f from its own ground%s",
+            state().pacer.sent(), self.oclass, spot.x, spot.y, spot.z, flat_distance(spot, hero),
+            flat_distance(spot, reserve.home), behind ? "" : " (perhaps in view)"
+        );
+        state().mod->info(text);
+        return true;
+    }
+
+    return false;
+}
+
+void report_sent(const Place& hero) {
+    for (Sent& sent : state().sent) {
+        if (sent.ticks <= 0 || --sent.ticks > 0) {
+            continue;
+        }
+
+        char text[120];
+
+        if (still_there(sent.moby, sent.oclass)) {
+            const Place now = place_of(sent.moby);
+            std::snprintf(
+                text, sizeof text, "wave: class %d after 10 s: went %.0f, now %.0f from you",
+                sent.oclass, flat_distance(now, sent.from), flat_distance(now, hero)
+            );
+        } else {
+            std::snprintf(text, sizeof text, "wave: class %d gone within 10 s", sent.oclass);
+        }
+
+        state().mod->info(text);
+    }
+}
+
+void update_waves() {
+    if (state().incoming_ticks > 0) {
+        --state().incoming_ticks;
+    }
+
+    if (state().last_dead_ticks > 0) {
+        --state().last_dead_ticks;
+    }
+
+    auto& specials = state().specials;
+    specials.erase(
+        std::remove_if(
+            specials.begin(), specials.end(),
+            [](const State::OneSpecial& one) { return !still_there(one.moby, one.oclass); }
+        ),
+        specials.end()
+    );
+
+    update_bar();
+
+    // One the level woke or took away meanwhile.
+    auto& reserves = state().reserves;
+    reserves.erase(
+        std::remove_if(
+            reserves.begin(), reserves.end(),
+            [](const Reserve& reserve) {
+                return !still_there(reserve.pieces[0].moby, reserve.pieces[0].oclass);
+            }
+        ),
+        reserves.end()
+    );
+
+    for (const Reserve& reserve : reserves) {
+        for (const Reserve::Piece& piece : reserve.pieces) {
+            if ((read<std::uint16_t>(piece.moby + kMobyFlags) & kFlagNoUpdate) == 0
+                && still_there(piece.moby, piece.oclass)) {
+                hold(piece);
+            }
+        }
+    }
+
+    if (!state().waves || in_space()) {
+        return;
+    }
+
+    const std::uint32_t moby = hero_moby();
+
+    if (!in_ram(moby, kMobyBytes)) {
+        return;
+    }
+
+    const Place hero = place_of(moby);
+    report_sent(hero);
+
+    Pacer::Now now;
+    now.level = state().director.level();
+    now.strength = state().director.settings().strength;
+    now.rate = state().wave_rate;
+    now.health = static_cast<double>(hero_health())
+                 / std::max(1, read<std::int32_t>(at(state().disc->max_health)));
+    now.ready = !state().dead && moby_class(moby) != kClankHeroClass && !arena_fights()
+                && nearest_reserve(hero) >= 0;
+
+    if (state().pacer.phase() == Pacer::Phase::Wave) {
+        const auto first = state().sent.size()
+                           - std::min<std::size_t>(
+                               state().sent.size(), static_cast<std::size_t>(state().pacer.sent())
+                           );
+
+        for (std::size_t i = first; i < state().sent.size(); ++i) {
+            now.alive += still_there(state().sent[i].moby, state().sent[i].oclass);
+        }
+    }
+
+    const bool fresh = state().pacer.phase() != Pacer::Phase::Wave;
+    const bool due = state().pacer.step(1.0 / state().disc->ticks_per_second, now);
+
+    // A wave starts: with a special one, or not.
+    if (due && fresh) {
+        const double first = roll();
+        state().next_special =
+            state().special_due ? state().asked_special
+            : state().special_on
+                ? special_for(now.level, now.health, ammo_reserve(), first, roll())
+                : -1;
+        state().special_due = false;
+    }
+
+    if (!due) {
+        state().sending = false;
+        return;
+    }
+
+    if (!state().sending) {
+        state().sending = true;
+        state().spot_try = 0;
+    }
+
+    if (send_one(hero)) {
+        state().sending = false;
+    }
+}
+
+std::string live_text() {
+    const Values& v = state().values;
+    char text[260];
+    std::snprintf(
+        text, sizeof text,
+        "DDS %+.2f %s%s | enemy dmg x%.2f hp x%.2f | guns x%.2f | ammo use x%.2f pickup x%.2f | "
+        "enemies %+d%% | wave %s %.0fs, %d held",
+        state().director.level(), tier_name(state().shown_tier),
+        state().choice != 0 ? " (fixed)" : "", v.enemy_damage, v.enemy_health,
+        v.gun_damage, v.ammo_use, v.ammo_pickup,
+        static_cast<int>(std::lround(100.0 * (v.extra_enemies - v.fewer_enemies))),
+        !state().waves                                        ? "off"
+        : state().pacer.phase() == Pacer::Phase::Wave         ? "NOW"
+        : state().pacer.phase() == Pacer::Phase::Rest         ? "rest"
+                                                              : "in",
+        state().pacer.wait(), static_cast<int>(state().reserves.size())
+    );
+    return text;
+}
+
+void update_display() {
+    const int before = state().shown_tier;
+    const int tier = state().director.tier();
+    state().shown_tier = tier;
+
+    if (state().display == Display::Live) {
+        if (--state().live_ticks <= 0) {
+            state().live_ticks = ticks(kLiveSeconds);
+            state().mod->play_notice(live_text());
+        }
+
+        return;
+    }
+
+    if (tier != before) {
+        state().mod->info(std::string("difficulty: ") + tier_name(tier));
+
+        if (state().display == Display::Changes) {
+            state().mod->play_notice(std::string("Difficulty: ") + tier_name(tier));
+            state().notice_ticks = ticks(kNoticeSeconds);
+        }
+    } else if (state().notice_ticks > 0 && --state().notice_ticks == 0) {
+        state().mod->play_notice("");
+    }
+}
+
+void update_rank() {
+    if (state().rank_ticks > 0) {
+        --state().rank_ticks;
+    }
+
+    const int before = state().rank;
+    const int rank = rank_for(state().director.form(), before);
+
+    if (rank == before) {
+        return;
+    }
+
+    state().rank = rank;
+    state().rank_move = before < 0 ? 0 : rank > before ? 1 : -1;
+    state().rank_ticks = ticks(kRankSeconds);
+    state().mod->info(std::string("rank: ") + kRanks[rank].name);
+}
+
+// One line of the overlay in the middle of the picture, with a shadow, made to fit across it.
+void draw_line(
+    const openrac_overlay& o, float y, float height, std::uint32_t rgb, double alpha,
+    const char* text
+) {
+    constexpr float kWidth = 512.0f, kMost = 470.0f;
+    const float wide = o.text_width(o.context, height, text);
+
+    if (wide > kMost) {
+        height *= kMost / wide;
+    }
+
+    const float x = (kWidth - std::min(wide, kMost)) / 2.0f;
+    const auto a = static_cast<std::uint32_t>(std::lround(255.0 * std::clamp(alpha, 0.0, 1.0)));
+    const float off = std::max(1.0f, height / 14.0f);
+    o.text(o.context, x + off, y + off, height, a * 3 / 4, text);
+    o.text(o.context, x, y, height, rgb << 8 | a, text);
+}
+
+// The rank over the game: a message when it changes, and with Always its name in the corner.
+void draw_rank(void*, const openrac_overlay* overlay) {
+    if (g_state == nullptr || overlay == nullptr
+        || overlay->size < offsetof(openrac_overlay, text_width) + sizeof(void*)) {
+        return;
+    }
+
+    const State& s = state();
+
+    if (s.incoming_ticks > 0 && s.mod->loaded_level() >= 0) {
+        const double left = s.incoming_ticks / static_cast<double>(s.disc->ticks_per_second);
+        const double whole = s.shown_special >= 0 ? kSpecialSeconds : kIncomingSeconds;
+        const double alpha = std::min(left, whole - left) / kFadeSeconds;
+
+        if (s.shown_special >= 0) {
+            const SpecialKind& special = kSpecialKinds[s.shown_special];
+            draw_line(*overlay, 126.0f, 11.0f, 0xFFFFFF, alpha, "INCOMING!");
+            draw_line(*overlay, 139.0f, 24.0f, special.colour, alpha, special.name);
+            draw_line(*overlay, 167.0f, 12.0f, 0xFFFFFF, alpha, special.quip);
+        } else {
+            draw_line(*overlay, 130.0f, 20.0f, 0xFF5A3C, alpha, "INCOMING!");
+        }
+    }
+
+    if (s.mod->loaded_level() >= 0) {
+        draw_health_bar(*overlay, s.bar, openrac::overlay_has_images(overlay) ? s.white : 0);
+    }
+
+    if (s.rank_shown == RankShown::Off || s.rank < 0 || s.mod->loaded_level() < 0 || in_space()) {
+        return;
+    }
+
+    const Rank& rank = kRanks[s.rank];
+
+    if (s.rank_ticks > 0) {
+        const double left = s.rank_ticks / static_cast<double>(s.disc->ticks_per_second);
+        const double alpha = std::min(left, kRankSeconds - left) / kFadeSeconds;
+        const char* head =
+            s.rank_move > 0 ? "RANK UP!" : s.rank_move < 0 ? "RANK DOWN..." : "YOUR RANK";
+        draw_line(*overlay, 62.0f, 11.0f, 0xFFFFFF, alpha, head);
+        draw_line(*overlay, 75.0f, 28.0f, rank.colour, alpha, rank.name);
+        draw_line(*overlay, 107.0f, 12.0f, 0xFFFFFF, alpha, rank.quip);
+    } else if (s.rank_shown == RankShown::Always) {
+        overlay->text(overlay->context, 21.0f, 425.0f, 12.0f, 0x000000C0, rank.name);
+        overlay->text(overlay->context, 20.0f, 424.0f, 12.0f, rank.colour << 8 | 0xE0, rank.name);
+    }
+}
+
+// Keeps the level with the save, so loading one brings back the difficulty it had.
+void keep_level() {
+    if (--state().save_ticks > 0) {
+        return;
+    }
+
+    state().save_ticks = ticks(kSaveSeconds);
+
+    if (std::fabs(state().director.own_level() - state().saved_level) >= kSaveChange) {
+        state().saved_level = state().director.own_level();
+        state().mod->save_data_set(encode_level(state().saved_level));
+    }
+}
+
+void on_frame() {
+    const int phase = state().mod->play_status().phase;
+
+    // At the title: whatever is loaded next is no death.
+    if (phase == OPENRAC_PLAY_FRONT_END) {
+        state().played_level = -1;
+    }
+
+    if (phase != OPENRAC_PLAY_PLAYING || state().mod->loaded_level() < 0) {
+        state().was_playing = false;
+        return;
+    }
+
+    if (!in_space()) {
+        const std::int32_t health = hero_health();
+
+        // Down to nothing with no hit (a fall, a crusher).
+        if (health <= 0 && state().health > 0) {
+            count_death();
+        } else if (health > 0) {
+            state().dead = false;
+        }
+
+        state().health = health;
+        scale_pickups(state().was_playing);
+    }
+
+    state().was_playing = true;
+    refresh_values();
+    set_rounds();
+    update_waves();
+    update_display();
+    update_rank();
+    keep_level();
+}
+
+// ---- Load ----
+
+void read_settings() {
+    const openrac::Mod& mod = *state().mod;
+    Settings s;
+    const std::string style = mod.setting<std::string>("style");
+    const std::string pace = mod.setting<std::string>("pace");
+    const std::string display = mod.setting<std::string>("display");
+    s.style = style == "relaxed" ? Style::Relaxed : style == "tough" ? Style::Tough : Style::Balanced;
+    s.pace = pace == "slow" ? Pace::Slow : pace == "fast" ? Pace::Fast : Pace::Normal;
+    s.strength = std::clamp(mod.setting<double>("strength"), 0.25, 2.0);
+    s.allow_easier = mod.setting<bool>("allow_easier");
+    s.allow_harder = mod.setting<bool>("allow_harder");
+    s.enemy_strength = mod.setting<bool>("enemy_strength");
+    s.gun_power = mod.setting<bool>("gun_power");
+    s.ammo = mod.setting<bool>("ammo");
+    s.enemy_count = mod.setting<bool>("enemy_count");
+    const std::string difficulty = mod.setting<std::string>("difficulty");
+    state().choice = 0;
+
+    for (std::uint32_t i = 0; i < kChoiceCount; ++i) {
+        if (difficulty == kChoices[i].value) {
+            state().choice = i;
+        }
+    }
+
+    s.fixed = state().choice != 0;
+    s.fixed_level = kChoices[state().choice].level;
+    const std::string waves = mod.setting<std::string>("waves");
+    state().waves = waves != "off";
+    state().wave_rate = waves == "rare" ? 1.6 : waves == "often" ? 0.6 : 1.0;
+    state().arenas = mod.setting<bool>("arenas");
+    state().special_on = mod.setting<bool>("specials");
+    state().drops = mod.setting<bool>("drops");
+    state().all_enemies = mod.setting<std::string>("enemy_reach") == "all";
+    state().director.configure(s);
+    const std::string rank = mod.setting<std::string>("rank");
+    state().rank_shown = rank == "off"      ? RankShown::Off
+                         : rank == "always" ? RankShown::Always
+                                            : RankShown::Changes;
+    state().display =
+        display == "changes" ? Display::Changes : display == "live" ? Display::Live : Display::Off;
+}
+
+void show_choice() {
+    const char* names[kChoiceCount];
+
+    for (std::uint32_t i = 0; i < kChoiceCount; ++i) {
+        names[i] = kChoices[i].name;
+    }
+
+    if (state().mod->menu_choice(kActionDifficulty, names, kChoiceCount, state().choice)) {
+        state().shown_choice = state().choice;
+    }
+}
+
+// The difficulty chosen in the menu, kept as the mod's setting so the next start has it too.
+void choose(std::uint32_t choice) {
+    if (choice >= kChoiceCount || choice == state().choice) {
+        return;
+    }
+
+    openrac::Mod& mod = *state().mod;
+
+    if (!mod.set_setting("difficulty", std::string(kChoices[choice].value))) {
+        mod.warn("the difficulty chosen in the menu was refused");
+        return;
+    }
+
+    read_settings();
+    refresh_values();
+    state().shown_tier = state().director.tier();
+    state().live_ticks = 0;
+    mod.info(std::string("difficulty chosen: ") + kChoices[choice].name);
+
+    if (mod.play_status().phase == OPENRAC_PLAY_PLAYING && state().display != Display::Live) {
+        mod.play_notice(
+            std::string("Difficulty: ") + kChoices[choice].name
+            + ". Enemy numbers follow at the next level or respawn."
+        );
+        state().notice_ticks = ticks(kChosenSeconds);
+    }
+}
+
+void on_tick_boundary() {
+    bool chosen = false;
+
+    while (const std::uint32_t action = state().mod->take_developer_menu_action()) {
+        chosen |= action == kActionDifficulty;
+
+        if (action == kActionSpecial) {
+            state().asked_special = (state().asked_special + 1) % kSpecials;
+            state().special_due = true;
+        }
+
+        if (action == kActionWave || action == kActionSpecial) {
+            state().pacer.ask();
+            state().mod->info(
+                "wave asked for: " + std::to_string(state().reserves.size()) + " held back in this level"
+            );
+        }
+    }
+
+    if (chosen) {
+        const int value = state().mod->menu_value(kActionDifficulty);
+        state().shown_choice = value >= 0 ? static_cast<std::uint32_t>(value) : 0;
+
+        if (value >= 0) {
+            choose(static_cast<std::uint32_t>(value));
+        }
+    }
+
+    // Changed in the launcher, or refused: the menu follows.
+    if (state().shown_choice != state().choice) {
+        show_choice();
+    }
+}
+
+void load(openrac::Mod& mod) {
+    g_state = std::make_unique<State>();
+    state().mod = &mod;
+
+    for (const Disc& disc : kDiscs) {
+        if (mod.version() == disc.version) {
+            state().disc = &disc;
+        }
+    }
+
+    if (mod.game() != "rac2" || state().disc == nullptr) {
+        throw openrac::Error(
+            "Dynamic Difficulty System does not know this disc: " + std::string(mod.game()) + " "
+            + std::string(mod.version())
+        );
+    }
+
+    read_settings();
+
+    mod.hook<openrac::rac2::Hero_TakeDamage>([](auto original, std::int32_t amount) {
+        take_damage(original, amount);
+    });
+    mod.hook<openrac::rac2::Moby_PostHit>(
+        [](auto original, std::uint32_t victim, std::uint32_t request) {
+            post_hit(original, victim, request);
+        }
+    );
+    mod.hook<openrac::rac2::Weapon_TakeAmmo>(
+        [](auto original, std::int32_t item, std::int32_t amount) {
+            return take_ammo(original, item, amount);
+        }
+    );
+    mod.hook<openrac::rac2::Moby_RecordDeath>(
+        [](auto original, std::uint32_t moby, std::int32_t flags, std::int32_t arg) {
+            record_death(original, moby, flags, arg);
+        }
+    );
+    mod.hook<openrac::rac2::Level_Load>(
+        [](auto original, std::int32_t load, std::int32_t resume) {
+            return level_load(original, load, resume);
+        }
+    );
+
+    const openrac_developer_menu_item rows[] = {
+        {"Difficulty", nullptr, kActionDifficulty, nullptr},
+        {"Send a wave", nullptr, kActionWave, nullptr},
+        {"Send a special enemy", nullptr, kActionSpecial, nullptr},
+    };
+
+    if (mod.developer_menu("Dynamic Difficulty", rows, 3)) {
+        show_choice();
+        mod.on_tick_boundary([](auto...) { on_tick_boundary(); });
+    } else {
+        mod.warn("no tab in OpenRAC's menu: choose the difficulty in the mod's settings");
+    }
+
+    // Angled pieces need a picture to stretch: one white dot, on ports that have them.
+    const std::uint8_t dot[4] = {255, 255, 255, 255};
+    state().white = mod.overlay_image_create(1, 1, dot, false);
+
+    if (!mod.on_overlay(draw_rank)) {
+        mod.warn("nothing can be drawn over the game here: no ranks on screen");
+    }
+
+    mod.on_frame(on_frame);
+    mod.on_settings([] {
+        read_settings();
+        refresh_values();
+        state().mod->play_notice("");
+        state().live_ticks = 0;
+    });
+    mod.on_save_data(save_changed);
+    mod.api().moby_pool_raise(mod.handle(), kPoolExtra);
+    mod.info("ready on the " + std::string(mod.version()) + " disc");
+}
+
+}  // namespace
+}  // namespace dds
+
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.7.1", dds::load)
