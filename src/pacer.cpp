@@ -17,7 +17,6 @@ constexpr double kMostWave = 45.0;     // A wave left alone this long is over.
 constexpr double kSizeNormal = 3.0;  // Enemies in a wave at the middle,
 constexpr double kSizeMore = 4.0;    // and this many more at the hardest.
 constexpr int kSizeMost = 10;
-constexpr double kNoWaves = -0.6;    // From here down none come.
 constexpr double kGap = 0.6;         // Seconds between two enemies of a wave.
 
 constexpr double kLowHealth = 0.35;   // Under this much health no wave starts.

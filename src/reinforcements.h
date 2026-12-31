@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Which enemies can be sent to Ratchet in a wave, and where. That a copy of one wakes, fights and
+// dies beside its original (kSpawnTable in game.h) does not say that it does so somewhere else: most
+// enemies see, chase and stay by the numbers of paths and areas of the level in their own data. No
+// game memory here, so it can be tested alone.
+//
+// Where a kind keeps those numbers is from reading rac2-decomp's enemy code (its headers and update
+// functions). None of it was seen in the real game yet; the log's "wave:" lines are to check it.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+
+namespace dds {
+
+enum class Fit {
+    ByNumbers,  // Goes anywhere when none of its numbers names a path or area, else keeps to them.
+    Bound,      // Always keeps to its own ground: without an area it sees no one, or goes away.
+    Rooted,     // Part of its place: never sent.
+    Unread,     // Not known: only sent with All possible.
+};
+
+inline constexpr std::size_t kTies = 5;
+
+struct Kin {
+    int oclass;
+    Fit fit;
+    std::array<std::uint32_t, kTies> ties;  // Where its data has the numbers (s32, -1 none); 0 ends.
+};
+
+inline constexpr Kin kKin[] = {
+    {2460, Fit::ByNumbers, {0x250, 0x254, 0x294}},                // Aranos: sight, launch path
+    {2826, Fit::ByNumbers, {0x250, 0x254, 0x2F8}},                // sight, path
+    {2827, Fit::ByNumbers, {0x250, 0x254, 0x2F8}},
+    {2466, Fit::ByNumbers, {0x398, 0x308, 0x30C, 0x364}},         // Swamp Beast: sight, start, chase, jump
+    {2633, Fit::ByNumbers, {0x214, 0x294, 0x298, 0x29C}},         // Mutant Firefly
+    {2859, Fit::Bound, {}},                                       // Muckdweller: sees by area alone
+    {2501, Fit::ByNumbers, {0x318, 0x320, 0x324, 0x32C, 0x334}},  // Maktar's guards
+    {2638, Fit::ByNumbers, {0x210, 0x218}},                       // Chickenbot
+    {4092, Fit::ByNumbers, {0x210, 0x214}},                       // Rivet Bot
+    {4093, Fit::ByNumbers, {0x280, 0x284, 0x294}},                // Laser Bot
+    {2234, Fit::ByNumbers, {0x250, 0x254, 0x2C4, 0x2D4, 0x2DC}},  // Barlow
+    {4022, Fit::ByNumbers, {}},                                   // Gadgetron Hound: sees by distance
+    {3002, Fit::ByNumbers, {0x220, 0x224, 0x230, 0x23C}},         // Notak's shooters
+    {3504, Fit::ByNumbers, {}},                                   // Notak: sees by distance
+    {3306, Fit::Rooted, {}},                                      // Dobbo: one end of a beam
+    {3343, Fit::ByNumbers, {0x2B8, 0x2D0, 0x2D4, 0x2DC}},         // Trooper: fight path, areas, path
+    {3415, Fit::ByNumbers, {0x250, 0x254, 0x28C}},                // Dobbo
+    {3472, Fit::ByNumbers, {0x230, 0x234}},
+    {3317, Fit::Unread, {}},                                      // Tribesman: many paths and links
+    {3335, Fit::ByNumbers, {0x260, 0x264, 0x2A4, 0x2AC}},         // Saur-Beast
+    {4020, Fit::ByNumbers, {0x130, 0x13C, 0x378}},                // Mutant Squirrel
+    {4587, Fit::Bound, {}},                                       // Boldan: without its area it goes away
+    {4395, Fit::ByNumbers, {0x210, 0x218}},                       // Prison guard
+    {4396, Fit::Unread, {}},                                      // Climbs its own wall
+    {2952, Fit::ByNumbers, {0x444}},                              // Grulch: sees by distance
+    {2921, Fit::ByNumbers, {0x240, 0x270}},                       // Protopet
+    {3809, Fit::ByNumbers, {0x360, 0x374, 0x37C, 0x380}},         // Receiver Bot
+};
+
+inline const Kin* kin_of(int oclass) {
+    const auto it = std::find_if(std::begin(kKin), std::end(kKin), [&](const Kin& kin) {
+        return kin.oclass == oclass;
+    });
+    return it != std::end(kKin) ? &*it : nullptr;
+}
+
+// Whether to hold copies of this kind for waves. `all`: also those not known.
+inline bool may_be_sent(int oclass, bool all) {
+    const Kin* kin = kin_of(oclass);
+    return kin == nullptr || kin->fit == Fit::Unread ? all : kin->fit != Fit::Rooted;
+}
+
+// Whether one of them keeps to its own ground. `number(offset)`: the s32 there in its data, any
+// number but -1 when it can't be read. `path`: the path its movement stays in, -1 for none.
+template <class Number>
+bool keeps_to_ground(int oclass, int path, Number number) {
+    const Kin* kin = kin_of(oclass);
+
+    if (path != -1 || (kin != nullptr && kin->fit == Fit::Bound)) {
+        return true;
+    }
+
+    return kin != nullptr && std::any_of(kin->ties.begin(), kin->ties.end(), [&](std::uint32_t at) {
+        return at != 0 && number(at) != -1;
+    });
+}
+
+// How far Ratchet may be from where the level put an enemy for it to be sent to him; one that keeps
+// to its ground also comes no farther than that from it.
+inline constexpr float kRoamsNear = 35.0f;
+inline constexpr float kBoundNear = 20.0f;
+
+// ---- How they did ----
+
+enum class Outcome {
+    Fought,    // Hit, or dead.
+    Closed,    // Came at him.
+    Other,     // Went, but not toward him, or stood and did something: he may have run, or it shoots.
+    Stood,     // Did nothing.
+    Vanished,  // Gone, and nobody killed it.
+};
+
+inline const char* outcome_name(Outcome outcome) {
+    static const char* const kNames[] = {
+        "fought", "came at you", "did something else", "stood still", "vanished by itself"
+    };
+    return kNames[static_cast<int>(outcome)];
+}
+
+struct Report {
+    bool there = true;
+    bool hit = false;    // By anything, or killed.
+    bool stirred = false;  // Its state changed: it did not only stand.
+    float went = 0.0f;   // From where it came,
+    float before = 0.0f; // and how far from Ratchet it was then,
+    float now = 0.0f;    // and is.
+};
+
+inline Outcome judge(const Report& report) {
+    if (report.hit) {
+        return Outcome::Fought;
+    }
+
+    if (!report.there) {
+        return Outcome::Vanished;
+    }
+
+    // Not when only Ratchet moved.
+    if (report.went >= 2.0f && (report.now < 7.0f || report.now < report.before - 3.0f)) {
+        return Outcome::Closed;
+    }
+
+    return report.went >= 3.0f || report.stirred ? Outcome::Other : Outcome::Stood;
+}
+
+// What each kind did in this session's waves. One that never joined in is no longer sent.
+class Tallies {
+public:
+    struct Tally {
+        int oclass = -1;
+        std::array<int, 5> times{};  // Of each Outcome.
+
+        int count(Outcome outcome) const { return times[static_cast<std::size_t>(outcome)]; }
+        bool given_up() const {
+            return count(Outcome::Fought) + count(Outcome::Closed) == 0
+                   && count(Outcome::Stood) + count(Outcome::Vanished) >= kGiveUp;
+        }
+    };
+
+    static constexpr int kGiveUp = 4;
+
+    // Null when there is no room for one more kind.
+    const Tally* add(int oclass, Outcome outcome) {
+        for (Tally& tally : m_tallies) {
+            if (tally.oclass == oclass || tally.oclass == -1) {
+                tally.oclass = oclass;
+                ++tally.times[static_cast<std::size_t>(outcome)];
+                return &tally;
+            }
+        }
+
+        return nullptr;
+    }
+
+    bool given_up(int oclass) const {
+        return std::any_of(m_tallies.begin(), m_tallies.end(), [&](const Tally& tally) {
+            return tally.oclass == oclass && tally.given_up();
+        });
+    }
+
+private:
+    std::array<Tally, 40> m_tallies{};
+};
+
+}  // namespace dds

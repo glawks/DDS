@@ -20,6 +20,8 @@ public:
         int alive = 0;          // Of this wave.
     };
 
+    static constexpr double kNoWaves = -0.6;  // From this level down none come.
+
     // From the start: a new level, or a respawn.
     void reset();
 

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -85,7 +86,8 @@ int host_hook(openrac_mod*, const char* id, const char* signature, void* replace
     return OPENRAC_HOOK_OK;
 }
 
-void host_log(openrac_mod*, int, const char* t) { std::printf("  %s\n", t); }
+std::string g_log;
+void host_log(openrac_mod*, int, const char* t) { std::printf("  %s\n", t); g_log += t; g_log += "\n"; }
 void host_fail(openrac_mod*, const char* t) { g_failed = t; }
 bool g_drops_on, g_specials_on;
 int s_bool(openrac_mod*, const char* k) { return !std::strcmp(k, "drops") ? g_drops_on : !std::strcmp(k, "specials") ? g_specials_on : 1; }
@@ -176,10 +178,11 @@ float g_shore = 1e9f, g_wall = 1e9f;
 int g_lines, g_settled;
 // Laid out as the game's: an original's data is large, a copy's as large, in room of its own, and a
 // spawned moby has 0x80 bytes, slot after slot. An enemy's home and its gun are far into its data.
-constexpr std::uint32_t kDataBytes = 0x240u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
+constexpr std::uint32_t kDataBytes = 0x400u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
 std::uint32_t original_data(int slot) { return 0x720000u + (std::uint32_t)slot * kDataBytes; }
 std::uint32_t copy_data(int copy) { return 0x730000u + (std::uint32_t)(copy - 100) * kDataBytes; }
 std::uint32_t part_data(int slot) { return 0x690000u + (std::uint32_t)slot * 0x80u; }
+std::uint32_t g_tie = 0;  // Where every enemy's data names an area of the level, 0 for none.
 int g_shared = -1;  // A copy whose gun another moby uses too.
 std::vector<int> g_copy_slots;
 int host_line(const float a[3], const float b[3], std::uint32_t, std::int32_t, openrac_line_hit* out) {
@@ -277,6 +280,7 @@ int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_wal
             std::memset(g_mem + data, 0, m == copy ? kDataBytes : 0x80);
             g_copy_slots.push_back(m);
         }
+        for (std::uint32_t at : {0x308u, 0x30Cu, 0x364u, 0x398u}) put<std::int32_t>(copy_data(copy) + at, at == g_tie ? 0 : -1);
         put<std::uint16_t>(moby_address(gun) + kMobyClass, 2503);
         put<std::uint32_t>(moby_address(gun) + kMobyClassInfo, kCrateInfo);
         std::memcpy(g_mem + copy_data(copy) + kHomeAt, g_mem + moby_address(slot) + kMobyPosition, 12);
@@ -337,7 +341,9 @@ float hit(std::uint32_t victim, std::uint32_t source) {
 }
 
 // Starts from the title with a save that holds this level of difficulty, in hundredths of a percent.
+std::function<void()> g_restart;  // The pretend enemies stand still, which the mod would give up on.
 void start(int level) {
+    if (g_restart) g_restart();
     const auto bits = (std::uint16_t)(std::int16_t)level;
     g_save = {1, (std::uint8_t)(bits >> 8), (std::uint8_t)bits};
     g_phase = OPENRAC_PLAY_FRONT_END;
@@ -420,6 +426,9 @@ int main(int argc, char** argv) {
         g_disc = &disc;
         g_hooks.clear();
         g_failed.clear();
+        g_restart = nullptr;
+        g_world = false;
+        g_waves = "off";
         g_display = "changes";
         api.version = disc.version;
         CHECK(load(&api, handle) == 0 && g_failed.empty() && g_hooks.size() == 5);
@@ -623,12 +632,13 @@ int main(int argc, char** argv) {
         // Waves. Held back: every copy hidden, not run, not touched; none in play yet.
         g_waves = "normal";
         g_world = true;
+        g_restart = [&] { CHECK(load(&api, handle) == 0); };
         g_settings(g_settings_user);
         const auto held = [] (int slot) {
             const auto m = moby_address(slot);
             const auto f = get<std::uint16_t>(m + kMobyFlags);
             if ((f & 3) != 3) { CHECK(f == 0x5430 && get<std::uint32_t>(m + kMobyCollision) == 0x1234u); return false; }
-            CHECK((f & 0x5000) == 0 && get<std::uint32_t>(m + kMobyCollision) == 0);
+            CHECK((f & 0x5000) == 0 && get<std::uint32_t>(m + kMobyCollision) == 0 && get<float>(m + kMobyPosition) > 2000);
             return true;
         };
         const auto out = [&] { std::vector<int> v; for (int s : g_copy_slots) if (s < 500 && !held(s)) v.push_back(s); return v; };
@@ -682,6 +692,40 @@ int main(int argc, char** argv) {
         for (int s : out()) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);  // Killed: a rest, and the next.
         play(100);
         CHECK(out().size() == 3);
+        // One that keeps to its ground (20 to 29 along x) comes no farther than that from it, and not
+        // at all while he is out of its reach; the log says so once.
+        const auto told = [] (const char* what) { int n = 0; for (std::size_t at = 0; (at = g_log.find(what, at)) != std::string::npos; ++at) ++n; return n; };
+        g_tie = 0x30C;
+        start(0);
+        put<float>(kHeroAt + kMobyPosition, -5.0f);
+        g_log.clear();
+        play(120);
+        CHECK(out().empty() && told("16 of them keep to their ground; the nearest belongs 25 away") == 1);
+        put<float>(kHeroAt + kMobyPosition, 10.0f);
+        play(5);
+        CHECK(out().size() == 3 && told("(keeps to its ground)") == 3);
+        for (int s : out()) CHECK(std::hypot(get<float>(moby_address(s) + kMobyPosition) - 20 - (s - 100) % 8, get<float>(moby_address(s) + kMobyPosition + 4)) < 20.1f);
+        g_tie = 0;
+        // Four that came and stood there: that kind is not sent again, even after a load.
+        g_log.clear();
+        play(15);
+        CHECK(told("stood still within 10 s") == 3 && told("not sent any more") == 0);
+        for (int s : out()) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);
+        play(130);
+        CHECK(told("not sent any more") >= 1);
+        put<float>(kHeroAt + kMobyPosition, 0.0f);
+        const auto restart = std::exchange(g_restart, nullptr);
+        start(0);
+        CHECK(g_copies == 0);
+        g_restart = restart;  // The game started again: it gets another chance.
+        start(0);
+        CHECK(g_copies == 16);
+        // One that is hit is in the fight.
+        g_log.clear();
+        play(92);
+        for (int s : out()) hit(moby_address(s), kShot);
+        play(12);
+        CHECK(told("fought within 10 s") == 3);
         // Asked for in the menu: at once. Water all round and a wall leave only what is open.
         g_wall = 4.0f;
         start(10000);
@@ -712,7 +756,9 @@ int main(int argc, char** argv) {
         // Special enemies, asked for in turn: a third of the damage, bigger, more bolts, harder hits.
         for (int kind = 0; kind < kSpecials; ++kind) {
             const SpecialKind& special = kSpecialKinds[kind];
+            const auto again = std::exchange(g_restart, nullptr);
             start(0);
+            g_restart = again;
             for (int s : g_copy_slots) {
                 const auto m = moby_address(s);
                 put<float>(m + kMobyScale, 1.0f);

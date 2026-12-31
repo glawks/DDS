@@ -2,6 +2,18 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.8.0
+
+Tested against a pretend game only. Which enemy keeps to its ground is from reading the decompiled game,
+and not seen in play.
+
+- A registry of which enemies work as reinforcements (`src/reinforcements.h`). Those that can only see and
+  fight in their own part of the level are sent only near it. Dobbo's beam emitters are never sent; Joba's
+  Tribesmen and the prison's climbing enemy only with All possible.
+- A kind that came four times and never joined a fight is not sent again until the game is restarted.
+- Held enemies wait far outside the level, so that a squad doesn't pick one as its attacker.
+- The log judges each arrival, counts by kind, and says why a wave that is due does not come.
+
 ## 0.7.2
 
 Tested against a pretend game only, now with enemies laid out in memory as the real ones are.

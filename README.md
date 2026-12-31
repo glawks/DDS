@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.7.2 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
+**0.8.0 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
 working in the real game. The waves, special enemies, drops and arena rounds are new, and tested against a pretend game
 only.
 
@@ -75,8 +75,15 @@ held out of the game until they are needed: up to two of each enemy and 48 in a 
 at each load or respawn. Only those whose own ground is within 35 units of you come, 9 to 18 units
 from you, over open floor and behind the camera where there is room.
 
+Many enemies can only see and fight inside their own part of the level. Those come only while you are
+within 20 units of where the level put them, and stay within 20 units of it themselves. A few kinds
+whose code is not understood yet never come, unless **Which enemies** is All possible. This list, in
+`src/reinforcements.h`, is from reading the game's code and still has to be checked in play: a kind that
+turns up four times without ever joining the fight is not sent again until you start the game anew.
+
 **Waves** sets how often, or Off. **Send a wave** in the mod's tab of OpenRAC's menu brings one at
-once. The log tells where each enemy came and what it did in its first ten seconds. The pacing is at
+once. The log tells where each enemy came and what it did in its first ten seconds, a count for
+each kind, and why a wave that is due does not come. The pacing is at
 the top of `src/pacer.cpp`, the distances at the top of `src/mod.cpp`.
 
 ## Special enemies

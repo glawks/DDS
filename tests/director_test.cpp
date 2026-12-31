@@ -6,6 +6,7 @@
 
 #include "director.h"
 #include "pacer.h"
+#include "reinforcements.h"
 #include "relief.h"
 #include "ranks.h"
 
@@ -195,6 +196,37 @@ int main() {
         CHECK(p.step(0.1, now));
         p.nobody();
         CHECK(p.phase() == P::Phase::Rest);
+    }
+    // Which enemies can be sent, and where.
+    {
+        for (const Kin& kin : kKin) CHECK(&kin == kin_of(kin.oclass));  // Each kind once.
+        CHECK(may_be_sent(2466, false) && !may_be_sent(3317, false) && may_be_sent(3317, true));
+        CHECK(!may_be_sent(3306, false) && !may_be_sent(3306, true));  // Part of its place.
+        CHECK(!may_be_sent(1234, false) && may_be_sent(1234, true));
+        std::uint32_t tied = 0;
+        const auto number = [&] (std::uint32_t at) { return at == tied ? 0 : -1; };  // 0 is a path too.
+        CHECK(!keeps_to_ground(2466, -1, number) && keeps_to_ground(2466, 5, number));
+        CHECK(keeps_to_ground(2859, -1, number) && !keeps_to_ground(1234, -1, number));
+        for (std::uint32_t at : {0x398u, 0x308u, 0x30Cu, 0x364u}) { tied = at; CHECK(keeps_to_ground(2466, -1, number)); }
+        tied = 0x250;
+        CHECK(!keeps_to_ground(2466, -1, number) && keeps_to_ground(2460, -1, number));
+
+        // {there, hit, stirred, went, before, now}
+        CHECK(judge({true, true, false, 0, 12, 12}) == Outcome::Fought && judge({false, true, true, 0, 12, 0}) == Outcome::Fought);
+        CHECK(judge({false, false, true, 0, 12, 0}) == Outcome::Vanished && judge({true, false, false, 0.5f, 12, 12}) == Outcome::Stood);
+        CHECK(judge({true, false, true, 6, 12, 6}) == Outcome::Closed && judge({true, false, true, 6, 12, 30}) == Outcome::Other);
+        CHECK(judge({true, false, false, 0, 12, 2}) == Outcome::Stood);  // Only Ratchet came nearer.
+        CHECK(judge({true, false, true, 0, 12, 12}) == Outcome::Other);  // It may shoot from there.
+        Tallies t;
+        CHECK(!t.given_up(5));
+        t.add(5, Outcome::Stood); t.add(5, Outcome::Vanished); t.add(5, Outcome::Other); t.add(5, Outcome::Stood);
+        CHECK(!t.given_up(5));
+        CHECK(t.add(5, Outcome::Stood)->given_up() && t.given_up(5) && !t.given_up(6));
+        for (int i = 0; i < 9; ++i) t.add(6, Outcome::Stood);
+        t.add(6, Outcome::Fought);  // One that can is not given up.
+        CHECK(!t.given_up(6));
+        for (int i = 10; i < 90; ++i) t.add(i, Outcome::Fought);  // Full: the rest go untold.
+        CHECK(t.add(99, Outcome::Fought) == nullptr && t.given_up(5));
     }
     // Drops and specials.
     CHECK(drop_rate(0.8, kHealthFrom, kHealthMost, 2) == 0 && drop_rate(0, kHealthFrom, kHealthMost, 1) == kHealthMost);

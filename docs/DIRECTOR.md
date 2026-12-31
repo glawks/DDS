@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.7.2. Where this text and the code differ, the code is right.
+0.8.0. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -36,6 +36,7 @@ Everything else reads one or both of them.
 |---|---|---|
 | `src/director.h/.cpp` | The level, and the multipliers it gives | No |
 | `src/pacer.h/.cpp` | Build-up, wave, rest | No |
+| `src/reinforcements.h` | Which enemies can be sent, how far, and how they did | No |
 | `src/relief.h` | Drop rates, and the special enemies' numbers | No |
 | `src/ranks.h` | The rank names shown to the player | No |
 | `src/arena.h` | Arena round tables and the rule for their counts | No |
@@ -121,9 +122,10 @@ No OpenRAC call known to us makes a live enemy in the middle of a level. The way
 1. As the level loads (or the player respawns), the mod makes up to two spare copies of each enemy
    that can be copied and held, 48 at most. Extras and spares together stay within the number of copies
    tested for that enemy.
-2. It holds them out of the game: not run, not drawn, no collision, not a target.
-3. For a wave it picks held enemies whose original stands within 35 units of the player and at about
-   the same height, moves them to a spot 9 to 18 units away, rewrites the home positions kept in their
+2. It holds them out of the game: not run, not drawn, no collision, not a target, and 2000 units away, so
+   that a squad that picks its member nearest to Ratchet does not pick one that never moves.
+3. For a wave it picks held enemies whose original stands near the player (see the registry below) and at
+   about the same height, moves them to a spot 9 to 18 units away, rewrites the home positions kept in their
    data, and lets them go. An enemy that has lost a part by then is taken away instead.
 
 A spot needs a floor and a clear path to the player. The first half of the tries for each enemy must be
@@ -132,6 +134,25 @@ while the player is off the ground.
 
 So a wave is always made of the kinds of enemy already around, and a cleared or empty area can run
 out: held enemies come back only at the next load or respawn.
+
+### Which enemies can be sent
+
+That a copy works beside its original does not say it works elsewhere. Most enemies see, chase and stay
+by numbers of paths and areas of the level, kept in their own data. `src/reinforcements.h` lists, for
+each kind that is copied, where those numbers are. As a copy is held, they are read:
+
+| | Sent when the player is | May come |
+|---|---|---|
+| Free: none of its numbers names a path or area | within 35 units of its original | anywhere valid |
+| Keeps to its ground: at least one does, or its code needs one | within 20 units | within 20 units of its original |
+| Part of its place, or its code not understood | never (the second kind with All possible) | |
+
+Distance stands in for the real areas, which have no OpenRAC call and lie elsewhere on each disc.
+
+Ten seconds after each arrival the enemy is judged: fought (hit or killed), came at the player, did
+something else, stood still, or vanished by itself. A kind that stood or vanished four times and never
+fought or came is not sent again until the game is restarted. Reading an enemy's area as free when it
+is not would show here as "stood still" or "vanished".
 
 ## Special enemies
 
@@ -181,8 +202,10 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
 
 - **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers and
   the ranks.
-- **Only in tests against a pretend game** (`tests/load_test.cpp`): waves, arena rounds, special enemies,
+- **Only in tests against a pretend game** (`tests/load_test.cpp`): waves, the registry's effect, arena rounds, special enemies,
   the health bar and drops.
+- **Only read in the decompiled code:** every entry of the registry. The log's `wave:` lines are there to
+  confirm or correct them.
 - **Open:** random lag spikes were seen with 0.5.1. The cause is not known, and it may not be this mod.
 
 No tuning number has come from measured play. They are first guesses.
