@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.7.1. Where this text and the code differ, the code is right.
+0.7.2. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -52,7 +52,7 @@ player's settings.
 
 | Event | Step | Notes |
 |---|---|---|
-| An enemy dies | +0.012 | +0.018 from the 6th kill in a row without being hit |
+| An enemy dies | +0.012 | +0.018 from the 6th kill in a row without being hit. A second death within 5 s is the same one |
 | Damage taken | -0.15 x share of full health lost | Counted after the mod's own scaling |
 | Death | -0.20 | -0.08 more for each recent death, up to three. 15 clean kills clear the count |
 
@@ -119,14 +119,16 @@ when a quarter or fewer of those sent are left, or after 45 s.
 No OpenRAC call known to us makes a live enemy in the middle of a level. The way round it:
 
 1. As the level loads (or the player respawns), the mod makes up to two spare copies of each enemy
-   that can be copied, 48 at most.
+   that can be copied and held, 48 at most. Extras and spares together stay within the number of copies
+   tested for that enemy.
 2. It holds them out of the game: not run, not drawn, no collision, not a target.
 3. For a wave it picks held enemies whose original stands within 35 units of the player and at about
    the same height, moves them to a spot 9 to 18 units away, rewrites the home positions kept in their
-   data, and lets them go.
+   data, and lets them go. An enemy that has lost a part by then is taken away instead.
 
 A spot needs a floor and a clear path to the player. The first half of the tries for each enemy must be
-outside the camera's view; after that any valid spot will do. The search is spread over ticks.
+outside the camera's view; after that any valid spot will do. The search is spread over ticks, and waits
+while the player is off the ground.
 
 So a wave is always made of the kinds of enemy already around, and a cleared or empty area can run
 out: held enemies come back only at the next load or respawn.
@@ -187,10 +189,9 @@ No tuning number has come from measured play. They are first guesses.
 
 ## Weak points worth a second opinion
 
-1. **Kills are the only thing that raises the level.** More enemies at a high level mean more kills,
-   which raise it further; fewer at a low level mean a slower way back up. Damage taken pushes the other
-   way, but nothing measures how the two balance. Should a kill count by the enemy's share of the area,
-   its toughness, or the time it took?
+1. **Kills are the only thing that raises the level.** In simulation this settles at one level for each
+   skill, from either end, because harder enemies also do more damage. But the enemies this mod adds
+   speed up the climb, and a fall costs as much as a lost fight.
 2. **Skill is read narrowly.** Accuracy, time to kill, weapon choice, near misses, dodging and
    avoiding fights are not seen. A careful, slow player and a reckless fast one can look the same.
 3. **The upgrade curve is not seen.** Weapon levels, armour and maximum health grow over the game and

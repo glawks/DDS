@@ -61,6 +61,7 @@ constexpr float kHomeReach = 1.5f;   // A place in an enemy's data this near its
 constexpr double kIncomingSeconds = 2.0;
 constexpr double kSpecialSeconds = 4.0;  // The same for a special enemy.
 constexpr float kDropNear = 40.0f;       // Only enemies that die this near drop anything more.
+constexpr double kDiesAgain = 5.0;       // An enemy that dies again this soon died once.
 constexpr double kReportSeconds = 10.0;  // After a wave enemy came: the log says how it does.
 
 constexpr double kNoticeSeconds = 2.5;
@@ -211,8 +212,16 @@ struct State {
     bool drops = true;
     Accumulator health_drops;
     Accumulator ammo_drops;
-    std::uint32_t last_dead = 0;  // Its drops are made: some enemies die twice.
-    int last_dead_ticks = 0;
+
+    // Who died just now: some enemies die twice, and count once.
+    struct Dead {
+        std::uint32_t moby = 0;
+        int oclass = -1;
+        int ticks = 0;
+    };
+
+    std::array<Dead, 16> dead_now{};
+    std::size_t next_dead = 0;
     double chance = 0.0;          // The last roll().
 
     // The arena of this level.
@@ -386,11 +395,27 @@ const State::OneSpecial* special_at(std::uint32_t moby) {
 }
 
 void drop_for(std::uint32_t enemy);
+int ticks(double seconds);
+
+// Whether this is an enemy's first death, or its next one a moment later.
+bool first_death(std::uint32_t moby) {
+    const int oclass = moby_class(moby);
+
+    for (const State::Dead& dead : state().dead_now) {
+        if (dead.ticks > 0 && dead.moby == moby && dead.oclass == oclass) {
+            return false;
+        }
+    }
+
+    state().dead_now[state().next_dead] = {moby, oclass, ticks(kDiesAgain)};
+    state().next_dead = (state().next_dead + 1) % state().dead_now.size();
+    return true;
+}
 
 template <class Original>
 void record_death(Original original, std::uint32_t moby, std::int32_t flags, std::int32_t arg) {
     // Asked first: the game may clear the moby.
-    const bool enemy = !in_space() && is_enemy(moby);
+    const bool enemy = !in_space() && is_enemy(moby) && first_death(moby);
 
     // Before too: they come from where it is.
     if (enemy) {
@@ -554,7 +579,12 @@ bool pool_has_room() {
 // gun, a trooper's torso and arms. They are mobys of their own, which only their owner takes away.
 class Parts {
 public:
-    explicit Parts(const std::vector<openrac_moby>& mobys) {
+    // `copies`: what OpenRAC copied, each with its original. A copy has as much data as that, not
+    // the little a spawned moby has.
+    explicit Parts(
+        const std::vector<openrac_moby>& mobys,
+        const std::map<std::uint32_t, std::uint32_t>& copies = {}
+    ) {
         std::vector<std::uint32_t> starts;  // Of every moby's data: one's ends where the next begins.
 
         for (const openrac_moby& moby : mobys) {
@@ -570,13 +600,14 @@ public:
 
             starts.push_back(read<std::uint32_t>(at + kMobyPvars));
 
-            if (moby.key < 0 && at != hero_moby()) {
+            if (moby.key < 0 && at != hero_moby() && copies.count(at) == 0) {
                 m_slots[at] = moby.slot;
             }
         }
 
         std::sort(starts.begin(), starts.end());
 
+        // The level's own come first in the list, so an original's size is known before its copies'.
         for (const openrac_moby& moby : mobys) {
             const std::uint32_t at = moby_at(moby.slot);
 
@@ -586,6 +617,12 @@ public:
 
             const std::uint32_t data = read<std::uint32_t>(at + kMobyPvars);
             std::uint32_t size = moby.key < 0 ? kSpawnedPvars : kPvarsMost;
+            const auto copy = copies.find(at);
+
+            if (copy != copies.end() && !in_slot(data, moby.slot)) {
+                size = std::max(size, bytes(copy->second));
+            }
+
             const auto next = std::upper_bound(starts.begin(), starts.end(), data);
 
             if (next != starts.end()) {
@@ -650,6 +687,16 @@ public:
     }
 
 private:
+    // Whether `data` is the little that the game keeps for the pool's slot `slot`, going by where
+    // the other spawned mobys have theirs: one after the other.
+    bool in_slot(std::uint32_t data, int slot) const {
+        return std::any_of(m_slots.begin(), m_slots.end(), [&](const auto& other) {
+            const std::uint32_t its = read<std::uint32_t>(other.first + kMobyPvars);
+            return static_cast<std::int64_t>(data) - its
+                   == static_cast<std::int64_t>(slot - other.second) * kSpawnedPvars;
+        });
+    }
+
     void name(std::uint32_t owner, std::uint32_t part) {
         if (owner != part && m_slots.count(part) != 0) {
             m_named[owner].push_back(part);
@@ -711,7 +758,9 @@ void settle(std::uint32_t moby) {
 
 // Moves a held enemy to `to`, and every place its data has for its home along, or it would walk
 // back to where the level put it.
-void move_reserve(const Reserve& reserve, const Place& to) {
+// Returns how many such places it found.
+int move_reserve(const Reserve& reserve, const Place& to) {
+    int homes = 0;
     const auto near = [](const Place& a, const Place& b) {
         return flat_distance(a, b) < kHomeReach && std::fabs(a.z - b.z) < kHomeReach;
     };
@@ -734,13 +783,35 @@ void move_reserve(const Reserve& reserve, const Place& to) {
                 write<float>(data + off, to.x);
                 write<float>(data + off + 4u, to.y);
                 write<float>(data + off + 8u, to.z);
+                ++homes;
             }
+        }
+    }
+
+    return homes;
+}
+
+bool whole(const Reserve& reserve) {
+    return std::all_of(reserve.pieces.begin(), reserve.pieces.end(), [](const Reserve::Piece& piece) {
+        return still_there(piece.moby, piece.oclass);
+    });
+}
+
+// Takes what is left of a held enemy out of the level, for good.
+void discard(const Reserve& reserve) {
+    const auto first = read<std::uint32_t>(at(state().disc->moby_table));
+
+    for (const Reserve::Piece& piece : reserve.pieces) {
+        if (still_there(piece.moby, piece.oclass)) {
+            state().mod->api().moby_kill(
+                state().mod->handle(), static_cast<int>((piece.moby - first) / kMobyBytes)
+            );
         }
     }
 }
 
-void release(const Reserve& reserve, const Place& to, const Place& hero) {
-    move_reserve(reserve, to);
+int release(const Reserve& reserve, const Place& to, const Place& hero) {
+    const int homes = move_reserve(reserve, to);
     write<float>(
         reserve.pieces[0].moby + kMobyYaw, std::atan2(hero.y - to.y, hero.x - to.x)
     );
@@ -750,6 +821,8 @@ void release(const Reserve& reserve, const Place& to, const Place& hero) {
         write<std::uint32_t>(piece.moby + kMobyCollision, piece.collision);
         settle(piece.moby);
     }
+
+    return homes;
 }
 
 // Chance, 0 to 1: evenly spread, so that nothing comes in a row for long.
@@ -882,28 +955,52 @@ void make_special(const Reserve& reserve, int kind) {
     read_health(state().specials.back());
 }
 
-// Holds the copies in `copies` (each one's slot and its original's place) for the waves.
-void keep_reserves(const std::vector<std::pair<int, Place>>& copies) {
+// A copy made for the waves.
+struct Copy {
+    int slot;
+    std::uint32_t original;
+    Place home;  // Its original's place.
+};
+
+// Whether a copy of the enemy in `slot` can be held: not one that waits for the level to wake it,
+// nor one that shares a part.
+bool can_hold(int slot, const Parts& parts) {
+    const std::uint32_t moby = moby_at(slot);
+    std::vector<int> slots;
+    return in_ram(moby, kMobyBytes)
+           && (read<std::uint16_t>(moby + kMobyFlags) & kFlagNoUpdate) == 0 && parts.of(slot, slots);
+}
+
+// Holds the copies for the waves.
+void keep_reserves(const std::vector<Copy>& copies) {
     if (copies.empty()) {
         return;
     }
 
-    const Parts parts(state().mod->moby_list());
+    std::map<std::uint32_t, std::uint32_t> originals;
 
-    for (const auto& [slot, home] : copies) {
-        const std::uint32_t moby = moby_at(slot);
-        std::vector<int> slots{slot};
+    for (const Copy& copy : copies) {
+        originals[moby_at(copy.slot)] = copy.original;
+    }
 
-        // One that waits for the level to wake it, or that shares a part, stays an ordinary extra.
-        if (!in_ram(moby, kMobyBytes)
-            || (read<std::uint16_t>(moby + kMobyFlags) & kFlagNoUpdate) != 0
-            || !parts.of(slot, slots)) {
+    const Parts parts(state().mod->moby_list(), originals);
+
+    for (const Copy& copy : copies) {
+        std::vector<int> slots{copy.slot};
+
+        // Its original could be held and it can't: gone, not one more enemy that no one asked for.
+        if (!can_hold(copy.slot, parts) || !parts.of(copy.slot, slots)) {
+            state().mod->api().moby_kill(state().mod->handle(), copy.slot);
+            state().mod->warn(
+                "a copy for the waves could not be held: class "
+                + std::to_string(moby_class(copy.original))
+            );
             continue;
         }
 
         Reserve reserve;
-        reserve.home = home;
-        reserve.at = place_of(moby);
+        reserve.home = copy.home;
+        reserve.at = place_of(moby_at(copy.slot));
 
         for (const int part : slots) {
             const std::uint32_t at = moby_at(part);
@@ -937,7 +1034,7 @@ void set_enemy_count(int level) {
     state().barred = 0;
     state().next_special = -1;
     state().special_due = false;
-    state().last_dead = 0;
+    state().dead_now = {};
 
     if (!state().waves && !state().director.settings().enemy_count) {
         return;
@@ -1007,20 +1104,35 @@ void set_enemy_count(int level) {
     Accumulator share;
     std::vector<int> got(enemies.size(), 0);  // Copies of each so far.
 
-    // Copies for the waves, each enemy's first before anyone's second.
+    // Copies for the waves, each enemy's first before anyone's second. With the extras, no enemy
+    // gets more than were tested.
+    int unheld = 0;
     const auto make_reserves = [&] {
-        std::vector<std::pair<int, Place>> copies;
+        std::vector<Copy> copies;
 
-        for (int round = 0; state().waves && !in_space() && round < kReservesEach; ++round) {
+        if (!state().waves || in_space()) {
+            return;
+        }
+
+        const Parts parts(mobys);
+        std::vector<bool> holds;
+
+        for (const Enemy& enemy : enemies) {
+            holds.push_back(can_hold(enemy.slot, parts));
+            unheld += !holds.back();
+        }
+
+        for (int round = 0; round < kReservesEach; ++round) {
             for (std::size_t i = 0; i < enemies.size() && pool_has_room()
                                     && copies.size() < static_cast<std::size_t>(kReservesMost);
                  ++i) {
                 const int copy =
-                    round < enemies[i].most ? api.moby_copy(handle, enemies[i].slot, got[i] + round)
-                                            : -1;
+                    holds[i] && got[i] + round < enemies[i].most
+                        ? api.moby_copy(handle, enemies[i].slot, got[i] + round)
+                        : -1;
 
                 if (copy >= 0) {
-                    copies.emplace_back(copy, enemies[i].home);
+                    copies.push_back({copy, moby_at(enemies[i].slot), enemies[i].home});
                 }
             }
         }
@@ -1117,7 +1229,8 @@ void set_enemy_count(int level) {
         + (state().all_enemies ? " included" : " left alone") + ", " + std::to_string(scripted)
         + " scripted, " + std::to_string(special) + " bosses and special, "
         + std::to_string(state().lone.size()) + " alone and tougher, "
-        + std::to_string(state().reserves.size()) + " held back for waves"
+        + std::to_string(state().reserves.size()) + " held back for waves, "
+        + std::to_string(unheld) + " can't be"
     );
 }
 
@@ -1500,13 +1613,10 @@ void drop_for(std::uint32_t enemy) {
         );
     }
 
-    if ((!state().drops && special < 0) || (enemy == state().last_dead && state().last_dead_ticks > 0)
-        || !in_ram(moby, kMobyBytes) || hero_health() <= 0 || arena_limits()) {
+    if ((!state().drops && special < 0) || !in_ram(moby, kMobyBytes) || hero_health() <= 0 || arena_limits()) {
         return;
     }
 
-    state().last_dead = enemy;
-    state().last_dead_ticks = ticks(5.0);
     const int max_health = std::max(1, read<std::int32_t>(at(state().disc->max_health)));
     const double health = std::clamp(static_cast<double>(hero_health()) / max_health, 0.0, 1.0);
     const double ammo = ammo_reserve();
@@ -1585,9 +1695,14 @@ bool send_one(const Place& hero) {
     Place floor = hero;
     int surface = -1;
 
-    if (which < 0 || !floor_at(floor, kLevelWith, surface)) {
+    if (which < 0) {
         state().pacer.nobody();
         return true;
+    }
+
+    // In the air, over a gap, on a lift: once he stands on the level again.
+    if (!floor_at(floor, kLevelWith, surface)) {
+        return false;
     }
 
     // One that flies comes as high over the floor as the level had it.
@@ -1628,7 +1743,7 @@ bool send_one(const Place& hero) {
         spot.z += height;
         const Reserve reserve = std::move(state().reserves[static_cast<std::size_t>(which)]);
         state().reserves.erase(state().reserves.begin() + which);
-        release(reserve, spot, hero);
+        const int homes = release(reserve, spot, hero);
         const Reserve::Piece& self = reserve.pieces[0];
         state().sent.push_back({self.moby, self.oclass, spot, ticks(kReportSeconds)});
         state().spot_turn = std::fmod(state().spot_turn + 0.27f, 1.0f);
@@ -1652,11 +1767,11 @@ bool send_one(const Place& hero) {
         }
 
         state().pacer.came();
-        char text[160];
+        char text[200];
         std::snprintf(
-            text, sizeof text, "wave: enemy %d, class %d, at %.0f %.0f %.0f, %.0f from you and %.0f from its own ground%s",
+            text, sizeof text, "wave: enemy %d, class %d, at %.0f %.0f %.0f, %.0f from you and %.0f from its own ground, %d of its places moved%s",
             state().pacer.sent(), self.oclass, spot.x, spot.y, spot.z, flat_distance(spot, hero),
-            flat_distance(spot, reserve.home), behind ? "" : " (perhaps in view)"
+            flat_distance(spot, reserve.home), homes, behind ? "" : " (perhaps in view)"
         );
         state().mod->info(text);
         return true;
@@ -1692,8 +1807,8 @@ void update_waves() {
         --state().incoming_ticks;
     }
 
-    if (state().last_dead_ticks > 0) {
-        --state().last_dead_ticks;
+    for (State::Dead& dead : state().dead_now) {
+        dead.ticks -= dead.ticks > 0;
     }
 
     auto& specials = state().specials;
@@ -1707,13 +1822,18 @@ void update_waves() {
 
     update_bar();
 
-    // One the level woke or took away meanwhile.
+    // One the level woke or took away meanwhile, whole or in part.
     auto& reserves = state().reserves;
     reserves.erase(
         std::remove_if(
             reserves.begin(), reserves.end(),
             [](const Reserve& reserve) {
-                return !still_there(reserve.pieces[0].moby, reserve.pieces[0].oclass);
+                if (whole(reserve)) {
+                    return false;
+                }
+
+                discard(reserve);
+                return true;
             }
         ),
         reserves.end()
@@ -1721,8 +1841,7 @@ void update_waves() {
 
     for (const Reserve& reserve : reserves) {
         for (const Reserve::Piece& piece : reserve.pieces) {
-            if ((read<std::uint16_t>(piece.moby + kMobyFlags) & kFlagNoUpdate) == 0
-                && still_there(piece.moby, piece.oclass)) {
+            if ((read<std::uint16_t>(piece.moby + kMobyFlags) & kFlagNoUpdate) == 0) {
                 hold(piece);
             }
         }
@@ -2168,4 +2287,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.7.1", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.7.2", dds::load)

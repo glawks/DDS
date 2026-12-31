@@ -174,6 +174,13 @@ void arm() {
 bool g_world;
 float g_shore = 1e9f, g_wall = 1e9f;
 int g_lines, g_settled;
+// Laid out as the game's: an original's data is large, a copy's as large, in room of its own, and a
+// spawned moby has 0x80 bytes, slot after slot. An enemy's home and its gun are far into its data.
+constexpr std::uint32_t kDataBytes = 0x240u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
+std::uint32_t original_data(int slot) { return 0x720000u + (std::uint32_t)slot * kDataBytes; }
+std::uint32_t copy_data(int copy) { return 0x730000u + (std::uint32_t)(copy - 100) * kDataBytes; }
+std::uint32_t part_data(int slot) { return 0x690000u + (std::uint32_t)slot * 0x80u; }
+int g_shared = -1;  // A copy whose gun another moby uses too.
 std::vector<int> g_copy_slots;
 int host_line(const float a[3], const float b[3], std::uint32_t, std::int32_t, openrac_line_hit* out) {
     ++g_lines;
@@ -265,19 +272,22 @@ int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_wal
         for (int m : {copy, gun}) {
             std::memcpy(g_mem + moby_address(m), g_mem + moby_address(slot), kMobyBytes);
             put<float>(moby_address(m) + kMobyPosition + 4, get<float>(moby_address(slot) + kMobyPosition + 4) + 2.5f);
-            put<std::uint32_t>(moby_address(m) + kMobyPvars, 0x690000u + m * 0x80u);
-            std::memset(g_mem + 0x690000u + m * 0x80u, 0, 0x80);
+            const auto data = m == copy ? copy_data(m) : part_data(m);
+            put<std::uint32_t>(moby_address(m) + kMobyPvars, data);
+            std::memset(g_mem + data, 0, m == copy ? kDataBytes : 0x80);
             g_copy_slots.push_back(m);
         }
         put<std::uint16_t>(moby_address(gun) + kMobyClass, 2503);
         put<std::uint32_t>(moby_address(gun) + kMobyClassInfo, kCrateInfo);
-        std::memcpy(g_mem + 0x690000u + copy * 0x80u + 0x20u, g_mem + moby_address(slot) + kMobyPosition, 12);
-        put<float>(0x690000u + copy * 0x80u + 0x30u, 77.0f);  // Not a place near it.
-        put<std::uint32_t>(0x690000u + copy * 0x80u + 0x40u, moby_address(gun));
+        std::memcpy(g_mem + copy_data(copy) + kHomeAt, g_mem + moby_address(slot) + kMobyPosition, 12);
+        put<float>(copy_data(copy) + kHomeAt + 0x10, 77.0f);  // Not a place near it.
+        put<std::uint32_t>(copy_data(copy) + kGunAt, moby_address(gun));
+        put<std::uint32_t>(part_data(gun) + 0x70, moby_address(copy));  // As a trooper's torso its legs.
+        if (copy == g_shared) put<std::uint32_t>(original_data(0) + kGunAt, moby_address(gun));
     }
     return copy;
 }
-int host_kill(openrac_mod*, int slot) { CHECK(slot != 8); g_killed.push_back(slot); g_kills += slot < kEnemies; return OPENRAC_HOOK_OK; }
+int host_kill(openrac_mod*, int slot) { CHECK(slot != 8); if (g_world && slot >= 100) put<std::uint8_t>(moby_address(slot) + kMobyState, 0xFD); g_killed.push_back(slot); g_kills += slot < kEnemies; return OPENRAC_HOOK_OK; }
 int host_pool(openrac_mod*, openrac_moby_pool* p) { p->free = g_pool_free; return OPENRAC_HOOK_OK; }
 int host_raise(openrac_mod*, int n) { return n; }
 
@@ -296,6 +306,7 @@ void lay_game() {
     g_copy_slots.clear();
     for (int i = 0; g_world && i < kEnemies; ++i) {
         put<float>(moby_address(i) + kMobyPosition, 20.0f + i);
+        put<std::uint32_t>(moby_address(i) + kMobyPvars, original_data(i));
         put<std::uint16_t>(moby_address(i) + kMobyFlags, 0x5430);
         put<std::uint32_t>(moby_address(i) + kMobyCollision, 0x1234u);
     }
@@ -415,6 +426,8 @@ int main(int argc, char** argv) {
         const auto hurt = [] (int n) { hook<void (*)(std::int32_t)>("rac2.player.take_damage")(n); };
         const auto shoot = [] (int n) { return hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.weapon.take_ammo")(-1, n); };
         const auto kill = [] (std::uint32_t m) { hook<void (*)(std::uint32_t, std::int32_t, std::int32_t)>("rac2.moby.record_death")(m, 0, 0); };
+        // Long enough after the last for it to be another enemy, not one that dies twice.
+        const auto kill_fresh = [&] (std::uint32_t m) { for (int i = 0; i < 301; ++i) frame(); kill(m); };
         const std::uint32_t ammo = disc.ammo + 4 * kGun;
         const auto level = [] { for (int i = 0; i < 200; ++i) frame(); return g_save.size() == 3 ? (int)(std::int16_t)(g_save[1] << 8 | g_save[2]) : 0; };
 
@@ -518,8 +531,16 @@ int main(int argc, char** argv) {
         // Kills raise it (a crate does not), being hurt lowers it, and the save follows.
         start(0);
         kill(kCrate);
+        start(0);
+        kill(kMobys);
+        const int once = level();
+        kill(kMobys);
+        CHECK(once > 0 && level() == once);  // It died twice, and counts once.
+        kill(kMobys + kMobyBytes);
+        CHECK(level() > once);
+        start(0);
         CHECK(level() == 0);
-        for (int i = 0; i < 40; ++i) kill(kMobys);
+        for (int i = 0; i < 40; ++i) kill_fresh(kMobys);
         const int up = level();
         CHECK(up > 2000 && g_notice.empty());  // The message came and went.
         hurt(20);
@@ -583,7 +604,7 @@ int main(int argc, char** argv) {
         CHECK(shows("Weekend Commando") && level() == 0);
         for (int i = 0; i < 200; ++i) frame();
         CHECK(drawn().empty());
-        for (int i = 0; i < 20; ++i) kill(kMobys);
+        for (int i = 0; i < 20; ++i) { if (i == 10) for (int f = 0; f < 301; ++f) frame(); kill(moby_address(i % 10)); }
         frame();
         CHECK(shows("RANK UP!") && shows("Trigger-Happy Hotshot"));
         for (int i = 0; i < 3; ++i) { put<std::int32_t>(disc.hero + kHeroHealth, 100); frame(); hurt(100); frame(); }
@@ -614,6 +635,34 @@ int main(int argc, char** argv) {
         const auto play = [&] (double seconds) { for (int i = 0; i < seconds * disc.ticks_per_second; ++i) frame(); };
         start(0);
         CHECK(g_copies == 16 && out().empty());  // Two each of the eight that may.
+        // One that can't be held is gone, not an extra; nor is there a copy of a sleeper.
+        g_shared = 102;
+        start(0);
+        CHECK(g_copies == 16 && out() == std::vector<int>{102} && g_killed.size() == 1 && g_killed[0] == 102);
+        g_shared = -1;
+        start(10000);
+        CHECK(g_copies == 24);  // With the extras, never more than the three that were tested.
+        start(0);
+        // A part went away while its enemy was held: the rest goes, and what took its slot is let be.
+        put<std::uint8_t>(moby_address(500) + kMobyState, 0xFE);
+        play(1);
+        CHECK(g_killed.size() == 1 && g_killed[0] == 100);
+        put<std::uint8_t>(moby_address(500) + kMobyState, 1);
+        put<std::uint16_t>(moby_address(500) + kMobyClass, 77);
+        put<std::uint16_t>(moby_address(500) + kMobyFlags, 0x4000);
+        play(1);
+        CHECK(get<std::uint16_t>(moby_address(500) + kMobyFlags) == 0x4000);
+        // A wave waits while he is over a gap, and comes once he is back.
+        start(0);
+        play(89.5);
+        put<float>(kHeroAt + kMobyPosition + 8, -3.0f);
+        play(5);
+        CHECK(out().empty());
+        put<float>(kHeroAt + kMobyPosition + 8, 0.0f);
+        play(4);
+        CHECK(out().size() == 3);
+        start(0);
+        g_lines = g_settled = 0;
         play(80);
         CHECK(out().empty() && g_lines == 0);
         play(15);  // Three come after a minute and a half, with their guns, and no more for now.
@@ -623,8 +672,8 @@ int main(int argc, char** argv) {
             const float x = get<float>(m + kMobyPosition), y = get<float>(m + kMobyPosition + 4);
             const float away = std::hypot(x, y);
             CHECK(away >= 8.9f && away <= 18.1f && x < 0);  // Behind the camera, which looks along x.
-            const auto d = 0x690000u + s * 0x80u;
-            CHECK(get<float>(d + 0x20) == x && get<float>(d + 0x24) == y && get<float>(d + 0x30) == 77.0f);
+            const auto d = copy_data(s);
+            CHECK(near(get<float>(d + kHomeAt), x) && near(get<float>(d + kHomeAt + 4), y) && get<float>(d + kHomeAt + 0x10) == 77.0f);
             CHECK(!held(s + 400));
             CHECK(near(get<float>(moby_address(s + 400) + kMobyPosition), x));
         }
@@ -731,7 +780,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 12; ++i) {
                 put<std::int32_t>(disc.hero + kHeroHealth, health);
                 put<std::int32_t>(ammo, rounds);
-                kill(moby_address(i % 8));
+                kill_fresh(moby_address(i % 8));
             }
             return std::make_pair(g_orbs / 5, (int)g_ammo_items.size());
         };
