@@ -189,6 +189,12 @@ theirs (0.21.0). Protopets were sent there as they are until 0.21.0, and all of 
 ends one at once. Since 0.22.0 they are in `kFreed`, and `pet` carries their chase on, which their code breaks off each
 tick for want of a target; that is not played yet. Nobody has seen the others.
 
+Between waves `top_up` in `src/mod.cpp` copies more from the originals (0.26.0, not played yet). A copy is as its original is at
+that moment, so only from one that is alive, unhurt and in no fight; each is checked just before, as OpenRAC's answer may be from the load.
+OpenRAC knows a copy by its place in the game's pool, and would take a new one in a dead one's place for that one: its death would
+not count, or count as its original's in the save. So `Withdrawn` keeps those places from being given out while copies are made.
+OpenRAC's room for copies (512 KB of data, 1,024 in all) is emptied only at a load; after 24 refusals in a row the mod stops asking.
+
 `kFreed` in the same file lists kinds that are let go when they come (2466 Swamp Beast, 2501 Brute, 2638
 Chickenbot): the numbers that tie them become -1, which their code takes as "no area" and then sees by
 distance. For the Brutes, Chickenbots and guards that is not enough: they pass a height limit of 0 with it,

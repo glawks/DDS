@@ -50,7 +50,7 @@ using namespace dds;
 
 namespace {
 
-constexpr std::uint32_t kMemory = 0x00800000u;
+constexpr std::uint32_t kMemory = 0x01000000u;
 constexpr std::uint32_t kEnemyInfo = 0x500000u, kCrateInfo = 0x500100u, kMobys = 0x600000u;
 constexpr std::uint32_t kCrate = 0x700000u, kHeroAt = 0x700100u, kShot = 0x700200u;
 constexpr std::uint32_t kStack = 0xE0000000u;
@@ -204,7 +204,7 @@ std::uint32_t copy_data(int copy) { return kPortRoom + 0x1000u + (std::uint32_t)
 std::uint32_t part_data(int slot) { return 0x690000u + (std::uint32_t)slot * 0x80u; }
 std::uint32_t g_tie = 0;  // Where every enemy's data names an area of the level, 0 for none.
 int g_shared = -1;  // A copy whose gun another moby uses too.
-std::vector<int> g_copy_slots;
+std::vector<int> g_copy_slots, g_sources;  // And what was copied.
 // As OpenRAC's: every triangle whose bounds meet the box; a few of a moby's among them. The game has no
 // collision_line, and neither has this.
 int g_most_faces;
@@ -277,6 +277,7 @@ void* host_function(const char* name) {
     CHECK(!std::strcmp(name, g_disc->place_moby));
     return (void*)game_settle;
 }
+int g_crowd;  // So many more mobys the level placed, no enemies, with data.
 int g_arena_scene;  // The arena's mobys too, of this level: the controller at slot 40, fighters after.
 void add_arena(openrac_moby* out, int max, int& count) {
     if (g_arena_scene == 0) return;
@@ -319,10 +320,14 @@ int host_moby_list(openrac_moby* out, int max) {
         ++count;
     }
     add_arena(out, max, count);
+    for (int i = 0; i < g_crowd; ++i, ++count) {
+        if (count < max) { out[count] = {}; out[count].size = sizeof(openrac_moby); out[count].slot = 1000 + i; out[count].key = 1000 + i; }
+        put<std::uint32_t>(moby_address(1000 + i) + kMobyPvars, 0x900000u + (std::uint32_t)i * 0x400u);
+    }
     return count;
 }
 int host_copy_check(openrac_mod*, int slot) { return slot == 8 ? OPENRAC_COPY_SCRIPTED : OPENRAC_COPY_OK; }
-int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_walled || g_bottomless || (g_bare && std::fabs(get<float>(moby_address(slot) + kMobyPosition) - get<float>(kHeroAt + kMobyPosition)) > 0.01f)) return OPENRAC_HOOK_UNKNOWN; g_untested_copies += slot == 9; --g_pool_free;
+int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8 && get<std::uint8_t>(moby_address(slot) + kMobyState) < kStateGone); for (int s : g_copy_slots) CHECK(get<std::uint8_t>(moby_address(s) + kMobyState) < kStateGone || get<std::int32_t>(moby_address(s) + kMobyFreeUntil) == INT32_MAX); if (slot == g_walled || g_bottomless || (g_bare && std::fabs(get<float>(moby_address(slot) + kMobyPosition) - get<float>(kHeroAt + kMobyPosition)) > 0.01f)) return OPENRAC_HOOK_UNKNOWN; g_sources.push_back(slot); g_untested_copies += slot == 9; --g_pool_free;
     const int copy = 100 + g_copies++;
     if (g_world) {  // A unit and a half beside its original, whose place its data still has; and its gun.
         const int gun = 400 + copy;
@@ -1034,6 +1039,46 @@ int main(int argc, char** argv) {
             g_reach = all;
             CHECK(load(&api, handle) == 0);
         }
+        // Used up, the held are copied anew from the level's living enemies: eight at a time, from none that is dead, hurt or
+        // in a fight, and not during a wave. In a full level's crowd; the log has how long it took.
+        {
+            g_kind = 2466;
+            g_level = 1;
+            g_crowd = 700;
+            CHECK(load(&api, handle) == 0);
+            start(0);
+            const auto again = std::exchange(g_restart, nullptr);
+            const auto there = [] (int s) { return get<std::uint8_t>(moby_address(s) + kMobyState) < kStateGone; };
+            const auto all = [&] { int n = 0; for (int s : g_copy_slots) n += s < 500 && there(s); return n; };
+            const auto gone = [&] { for (int s : g_copy_slots) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE), put<std::int32_t>(moby_address(s) + kMobyFreeUntil, 7); };
+            CHECK(all() == 48);
+            play(8);
+            CHECK(told("top-up:") == 0);
+            gone();
+            for (int i = 0; i < kEnemies; ++i) {
+                const auto d = original_data(i);
+                put<std::uint16_t>(moby_address(i) + kMobyFlags, get<std::uint16_t>(moby_address(i) + kMobyFlags) | kFlagHasBlocks);
+                put<std::uint32_t>(d, d + 0x20), put<float>(d + 0x20 + kBlockHealth, i == 2 ? 3.0f : 5.0f), put<std::int16_t>(d + 0x20 + kBlockHealthMost, 5);
+            }
+            put<std::uint8_t>(moby_address(0) + kMobyState, 0xFD);
+            g_sources.clear();
+            g_log.clear();
+            play(6);
+            CHECK(told("top-up: 6 copied for the waves from living enemies") >= 1 && all() == 6 * told("top-up:"));
+            for (int s : g_copy_slots) CHECK(there(s) || get<std::int32_t>(moby_address(s) + kMobyFreeUntil) == 7);
+            CHECK(out().empty());
+            play(40);
+            CHECK(all() > 40 - 1 && all() <= 48);
+            for (int s : g_sources) CHECK(s != 0 && s != 2 && s != 8 && s != 9);
+            // With none left alive there is nobody, and asking says so.
+            gone();
+            for (int i = 0; i < kEnemies; ++i) put<std::uint8_t>(moby_address(i) + kMobyState, 0xFD);
+            g_log.clear();
+            play(12);
+            CHECK(all() == 0 && told("top-up:") == 0);
+            g_crowd = 0;
+            g_restart = again;
+        }
         // Crawlers and Protopets belong far off: a wave comes by itself all the same. And a Protopet off its ground is
         // not ended by its own code, nor blind: it comes, bites, and turns from a wall.
         const std::string reach = std::exchange(g_reach, "all");
@@ -1132,6 +1177,15 @@ int main(int argc, char** argv) {
         // What keeps one that is asked for from coming is said: on screen too.
         start(0);
         for (int s : g_copy_slots) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);
+        play(1);
+        // None held, but the level's own live: more are copied at once. Not once those are dead.
+        g_log.clear();
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        CHECK(told("top-up: ") == 1 && told("wave asked for: 8 held back") == 1);
+        start(0);
+        for (int s : g_copy_slots) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);
+        for (int i = 0; i < kEnemies; ++i) put<std::uint8_t>(moby_address(i) + kMobyState, 0xFD);
         play(1);
         g_asked = 1;
         g_tick(g_tick_user, 0);

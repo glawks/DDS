@@ -2,6 +2,16 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.26.0
+
+Tested against a pretend game only. That OpenRAC copies an enemy in the middle of a visit is from reading its source; nobody has seen it do so yet.
+
+- **Waves no longer run out while there are enemies left.** The enemies held back were made only as the level loads or you respawn, so on a long
+  visit they were used up. Now, between waves and with nobody fighting you, up to eight at a time are copied from the level's own enemies that are
+  alive, unhurt and at rest, until 48 are held again. Once all those are dead there is nobody left to copy, and waves stop until a respawn or the
+  next level. Asking for a wave with none held copies some at once.
+- The log's "top-up:" lines tell how many were copied, and how long it took.
+
 ## 0.25.0
 
 From a log and play of 0.24.0 on Tabora, Joba and Todano. The causes are from the log and the decompiled code; the fixes are tested against a

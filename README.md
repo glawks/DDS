@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.25.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.26.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
@@ -81,7 +81,8 @@ after an easy wave, up to a minute after a bad one.
 A wave also waits while you are nearly dead, and none comes in an arena
 challenge, on ship levels or while you play as Clank. The enemies are copies made as the level loads,
 held out of the game until they are needed: 48 in a level, two of each enemy or up to eight where few
-kinds can be copied. New ones are made at each load or respawn, not in between. Kinds that are let go of their ground (below) come from anywhere in the level, others
+kinds can be copied. New ones are made at each load or respawn, and between
+waves from the level's own enemies that are alive, unhurt and not fighting (since 0.26.0, not played yet). Kinds that are let go of their ground (below) come from anywhere in the level, others
 only if their own ground is within 80 units of you. They appear 9 to 18 units
 from you, over open floor and behind the camera where there is room.
 

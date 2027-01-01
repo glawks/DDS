@@ -54,6 +54,12 @@ constexpr int kReservesEach = 2;
 constexpr int kReservesEachMost = 8;  // Where few can be copied.
 constexpr int kReservesFirst = 16;  // Made before the extra enemies.
 
+// As they are used up more are copied from the level's living enemies, while nobody fights (top_up): once this many
+// are missing, this many at once, no sooner than this after the last, and not when this many tries in a row made none.
+constexpr int kTopUp = 8;
+constexpr double kTopUpSeconds = 5.0;
+constexpr int kTopUpTries = 24;
+
 // The most enemies watched for who is in a fight.
 constexpr std::size_t kWatched = 256;
 
@@ -200,6 +206,7 @@ struct Watched {
     int oclass = -1;
     Place last;
     Foe foe;
+    bool fights = false;  // At the last look.
 };
 
 // A round of an arena, with the game's own numbers.
@@ -259,6 +266,20 @@ struct State {
     Pacer pacer;
     std::vector<Reserve> reserves;
     std::vector<Sent> sent;
+
+    // The level's own enemies that may be copied for the waves, for as long as they live.
+    struct Source {
+        int slot = 0;
+        int oclass = -1;
+        Place home;
+    };
+
+    std::vector<Source> sources;
+    std::size_t source = 0;        // The next to copy,
+    int top_up_ticks = 0;          // not before this,
+    int top_up_failed = 0;         // and how many tries in a row made none.
+    double top_up_worst = 0.0;     // Milliseconds of the slowest tick of it.
+    std::vector<int> used;         // Every slot of the game's pool that had a copy or its part in this level.
     Tallies far_tallies;     // The same for those sent far from their ground.
     Tallies tallies;         // How each kind did, since the game was started.
     std::vector<Watched> watched;  // Never more than it has room for: nothing is allocated in play.
@@ -866,6 +887,11 @@ public:
 
         std::sort(starts.begin(), starts.end());
 
+        if (!m_slots.empty()) {
+            m_first = m_slots.begin()->first;
+            m_last = m_slots.rbegin()->first;
+        }
+
         // The level's own come first in the list, so an original's size is known before its copies'.
         for (const openrac_moby& moby : mobys) {
             const std::uint32_t at = moby_at(moby.slot);
@@ -957,12 +983,15 @@ private:
     }
 
     void name(std::uint32_t owner, std::uint32_t part) {
-        if (owner != part && m_slots.count(part) != 0) {
+        // Nearly all of an enemy's data is no moby: told without a search, as this also runs in play.
+        if (part >= m_first && part <= m_last && owner != part && m_slots.count(part) != 0) {
             m_named[owner].push_back(part);
         }
     }
 
     inline static const std::vector<std::uint32_t> kNone{};
+    std::uint32_t m_first = 1;
+    std::uint32_t m_last = 0;
     std::map<std::uint32_t, int> m_slots;                         // The spawned mobys.
     std::map<std::uint32_t, std::uint32_t> m_bytes;
     std::map<std::uint32_t, std::vector<std::uint32_t>> m_named;  // By who names them.
@@ -1043,6 +1072,7 @@ bool look_around(const Place& hero) {
     for (Watched& one : state().watched) {
         if (!still_there(one.moby, one.oclass)
             || (read<std::uint16_t>(one.moby + kMobyFlags) & kFlagNoUpdate) != 0) {
+            one.fights = false;
             continue;
         }
 
@@ -1050,8 +1080,8 @@ bool look_around(const Place& hero) {
         const float went = flat_distance(now, one.last);
         one.last = now;
         // Farther than any enemy runs in that time: it was put there.
-        state().engaged +=
-            one.foe.look(flat_distance(now, hero), now.z - hero.z, went < kPutThere ? went : 0.0f);
+        one.fights = one.foe.look(flat_distance(now, hero), now.z - hero.z, went < kPutThere ? went : 0.0f);
+        state().engaged += one.fights;
     }
 
     return true;
@@ -1688,6 +1718,154 @@ void keep_reserves(const std::vector<Copy>& copies) {
     }
 }
 
+std::uint32_t health_block(std::uint32_t moby, std::uint32_t bytes);
+
+// Keeps the game from giving out again, for as long as this lives, a place in its pool that had a copy. OpenRAC knows a
+// copy by its place: in an earlier one's the death of a new one would not count, or count as its original's
+// (enemy_copies.c, copy_index).
+class Withdrawn {
+public:
+    Withdrawn() {
+        for (const int slot : state().used) {
+            const std::uint32_t moby = moby_at(slot);
+
+            if (in_ram(moby, kMobyBytes) && read<std::uint8_t>(moby + kMobyState) >= kStateGone) {
+                m_all.emplace_back(moby + kMobyFreeUntil, read<std::int32_t>(moby + kMobyFreeUntil));
+                write<std::int32_t>(m_all.back().first, INT32_MAX);
+            }
+        }
+    }
+
+    ~Withdrawn() {
+        for (const auto& [at, was] : m_all) {
+            write<std::int32_t>(at, was);
+        }
+    }
+
+    Withdrawn(const Withdrawn&) = delete;
+    Withdrawn& operator=(const Withdrawn&) = delete;
+
+private:
+    std::vector<std::pair<std::uint32_t, std::int32_t>> m_all;
+};
+
+// Whether an enemy of the level can be copied just now: alive, unhurt, and in no fight. A copy is as its original is.
+bool at_rest(const State::Source& source) {
+    const std::uint32_t moby = moby_at(source.slot);
+
+    if (!in_ram(moby, kMobyBytes) || !still_there(moby, source.oclass)
+        || state().tallies.given_up(source.oclass)) {
+        return false;
+    }
+
+    for (const Watched& one : state().watched) {
+        if (one.moby == moby && one.oclass == source.oclass && one.fights) {
+            return false;
+        }
+    }
+
+    const std::uint32_t block = health_block(moby, kPvarsMost);
+
+    if (block != 0) {
+        const float health = read<float>(block + kBlockHealth);
+        return health > 0.0f && health >= static_cast<float>(read<std::int16_t>(block + kBlockHealthMost));
+    }
+
+    return true;
+}
+
+// Copies more enemies for the waves from those of the level that are left. OpenRAC has room for so many in a level, and
+// says no after that.
+void top_up(const Place& hero) {
+    const auto since = std::chrono::steady_clock::now();
+    const openrac_api& api = state().mod->api();
+    openrac_mod* handle = state().mod->handle();
+    auto& sources = state().sources;
+    const int missing = std::min(kTopUp, kReservesMost - static_cast<int>(state().reserves.size()));
+    state().top_up_ticks = ticks(kTopUpSeconds);
+
+    if (sources.empty() || missing <= 0 || !pool_has_room()
+        || std::none_of(sources.begin(), sources.end(), at_rest)) {
+        return;
+    }
+
+    const std::vector<openrac_moby> mobys = state().mod->moby_list();
+    const Parts parts(mobys);
+    std::vector<Copy> copies;
+
+    {
+        const Withdrawn places;
+
+        for (std::size_t i = 0; i < sources.size() && static_cast<int>(copies.size()) < missing
+                                && state().top_up_failed < kTopUpTries;
+             ++i) {
+            const State::Source& source = sources[state().source++ % sources.size()];
+            std::vector<int> slots{source.slot};
+
+            // OpenRAC's answer may be from as the level was loaded.
+            if (!at_rest(source) || !can_hold(source.slot, parts) || !parts.of(source.slot, slots)
+                || api.moby_copy_check(handle, source.slot) != OPENRAC_COPY_OK) {
+                continue;
+            }
+
+            int copy = api.moby_copy(handle, source.slot, static_cast<int>(copies.size()));
+
+            if (copy < 0) {
+                const Borrowed there(slots, hero);
+                copy = api.moby_copy(handle, source.slot, static_cast<int>(copies.size()));
+            }
+
+            if (copy >= 0) {
+                copies.push_back({copy, moby_at(source.slot), source.home});
+                state().top_up_failed = 0;
+            } else if (++state().top_up_failed == kTopUpTries) {
+                state().mod->info("top-up: OpenRAC makes no more copies in this level");
+            }
+        }
+    }
+
+    if (copies.empty()) {
+        return;
+    }
+
+    std::vector<bool> before;
+
+    for (const openrac_moby& moby : mobys) {
+        if ((moby.flags & OPENRAC_MOBY_DEAD) == 0 && moby.slot >= 0) {
+            before.resize(std::max(before.size(), static_cast<std::size_t>(moby.slot) + 1u));
+            before[static_cast<std::size_t>(moby.slot)] = true;
+        }
+    }
+
+    for (const openrac_moby& moby : state().mod->moby_list()) {
+        const auto slot = static_cast<std::size_t>(moby.slot);
+
+        if (moby.key < 0 && (moby.flags & OPENRAC_MOBY_DEAD) == 0 && in_ram(moby_at(moby.slot), kMobyBytes)
+            && (slot >= before.size() || !before[slot])) {
+            end_blend(moby_at(moby.slot));
+            write<std::uint32_t>(moby_at(moby.slot) + kMobyLayers, 0);
+            state().used.push_back(moby.slot);
+        }
+    }
+
+    keep_reserves(copies);
+
+    for (const Copy& copy : copies) {
+        if (still_there(moby_at(copy.slot), moby_class(copy.original))) {
+            watch(moby_at(copy.slot));
+        }
+    }
+
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    state().top_up_worst = std::max(state().top_up_worst, took);
+    char text[160];
+    std::snprintf(
+        text, sizeof text, "top-up: %d copied for the waves from living enemies, %d held now (%.2f ms, the slowest %.2f)",
+        static_cast<int>(copies.size()), static_cast<int>(state().reserves.size()), took, state().top_up_worst
+    );
+    state().mod->info(text);
+}
+
 // Tells the director how many enemies there are for each of the level's own.
 void count_crowd() {
     state().director.set_crowd(
@@ -1885,6 +2063,11 @@ void set_enemy_count(int level) {
     state().hits_told = 0;
     state().lone.clear();
     state().reserves.clear();
+    state().sources.clear();
+    state().source = 0;
+    state().top_up_ticks = state().top_up_failed = 0;
+    state().top_up_worst = 0.0;
+    state().used.clear();
     state().sent.clear();
     state().pacer.reset();
     state().sending = false;
@@ -2017,6 +2200,12 @@ void set_enemy_count(int level) {
             const bool fits = enemy.held > 0 && may_be_sent(oclass, state().all_enemies)
                               && !state().tallies.given_up(oclass);
             holds.push_back(fits && can_hold(enemy.slot, parts));
+
+            // Also one that is not awake yet: it may be later.
+            if (fits) {
+                state().sources.push_back({enemy.slot, oclass, enemy.home});
+            }
+
             unfit += !fits;
             unheld += fits && !holds.back();
             asleep += fits && !holds.back()
@@ -2202,10 +2391,12 @@ void set_enemy_count(int level) {
             && !std::binary_search(before.begin(), before.end(), moby.slot)) {
             end_blend(moby_at(moby.slot));
             write<std::uint32_t>(moby_at(moby.slot) + kMobyLayers, 0);
+            state().used.push_back(moby.slot);
         }
     }
 
     keep_reserves(copies);
+    state().top_up_ticks = ticks(kTopUpSeconds);
 
     state().own_enemies = static_cast<int>(placed.size());
     state().enemies_now = state().own_enemies + made - left_out;
@@ -4534,6 +4725,13 @@ void update_waves() {
     now.health = static_cast<double>(hero_health())
                  / std::max(1, read<std::int32_t>(at(state().disc->max_health)));
     const bool open = !state().dead && moby_class(moby) != kClankHeroClass && !arena_fights();
+
+    // Between waves, and while nobody fights him: it takes longer than a tick should.
+    if (--state().top_up_ticks <= 0 && open && state().engaged == 0 && state().pacer.phase() != Pacer::Phase::Wave
+        && static_cast<int>(state().reserves.size()) <= kReservesMost - kTopUp && state().top_up_failed < kTopUpTries) {
+        top_up(hero);
+    }
+
     now.ready = open && nearest_reserve(hero) >= 0;
 
     // Asked for, and can't come: says why, once.
@@ -4545,7 +4743,7 @@ void update_waves() {
             + (state().dead                               ? "you are dead."
                : moby_class(moby) == kClankHeroClass      ? "none come while you play as Clank."
                : arena_fights()                           ? "none come in an arena challenge."
-                                                          : "no enemies are left for it until you respawn.")
+                                                          : "nobody is left for it just now.")
         );
     }
 
@@ -4900,10 +5098,15 @@ void choose(std::uint32_t choice) {
 
 // A wave from the menu.
 void ask_wave() {
+    // None left: more now, if there can be.
+    if (state().waves && !in_space() && state().reserves.empty() && in_ram(hero_moby(), kMobyBytes) && !arena_fights()) {
+        top_up(place_of(hero_moby()));
+    }
+
     const char* never = !state().waves                 ? "Waves are off in the mod's settings."
                         : in_space()                   ? "No waves in ship levels."
                         : state().reserves.empty() && !state().sent.empty()
-                            ? "All held back for waves have come. New ones after a respawn or the next level."
+                            ? "No enemies left for a wave: all that can be copied are dead or fighting."
                         : state().reserves.empty()     ? "This level has no enemies that can come in a wave."
                                                        : nullptr;
 
@@ -5047,4 +5250,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.25.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.26.0", dds::load)
