@@ -23,12 +23,13 @@ struct Disc {
     int ticks_per_second;
     const char* place_moby;      // refresh_moby_spatial_bounds(moby): after it is moved.
     const char* spawn_ammo;      // SpawnWeaponAmmoPickup(place, item, rounds or -1, 0).
+    const char* make_moby;       // CreateMoby(class): its address, 0 when the pool is full.
 };
 
 inline constexpr Disc kDiscs[] = {
-    {"ntsc", 0x00189E20u, 0x00139688u, 0x001A7A00u, 0x00239BA0u, 0x00139568u, 0x001A7AF8u, 0x001B1B5Cu, 60, "func_002A0F48", "func_003202E8"},
-    {"pal", 0x00189EA0u, 0x00139708u, 0x001A7A88u, 0x00239BA0u, 0x001395E8u, 0x001A7B80u, 0x001B1B5Cu, 50, "func_002A1928", "func_00321958"},
-    {"ntsc2", 0x00189E20u, 0x00139688u, 0x001A7A08u, 0x00239B20u, 0x00139568u, 0x001A7B00u, 0x001B1ADCu, 60, "func_002A1D80", "func_003210E0"},
+    {"ntsc", 0x00189E20u, 0x00139688u, 0x001A7A00u, 0x00239BA0u, 0x00139568u, 0x001A7AF8u, 0x001B1B5Cu, 60, "func_002A0F48", "func_003202E8", "func_0029EFD0"},
+    {"pal", 0x00189EA0u, 0x00139708u, 0x001A7A88u, 0x00239BA0u, 0x001395E8u, 0x001A7B80u, 0x001B1B5Cu, 50, "func_002A1928", "func_00321958", "func_0029F968"},
+    {"ntsc2", 0x00189E20u, 0x00139688u, 0x001A7A08u, 0x00239B20u, 0x00139568u, 0x001A7B00u, 0x001B1ADCu, 60, "func_002A1D80", "func_003210E0", "func_0029FE08"},
 };
 
 inline constexpr int kItems = 56;
@@ -91,8 +92,12 @@ inline constexpr std::uint32_t kHitSource = 0x10u;  // u32: the moby that dealt 
 inline constexpr std::uint32_t kHitDamage = 0x1Cu;  // f32.
 
 // The orb of a nanotech crate: with itself as its parent it floats free, and flies to Ratchet when he
-// is hurt and near (rac2-decomp: moby_create_effect_at_position, nanotech_ball_update).
+// is hurt and near (rac2-decomp: moby_create_effect_at_position, nanotech_ball_update). It is all sparks
+// with no class record in any level, so OpenRAC's moby_spawn refuses it: made by the game's own function.
 inline constexpr int kOrb = 0x326;
+inline constexpr std::uint32_t kMobyUpdate = 0x64u;       // u32: what runs it, 0 for nothing.
+inline constexpr std::uint32_t kMobyAxes = 0xC0u;         // f32: three rows of four.
+inline constexpr std::uint8_t kStateFree = 0xFEu;         // A spawned moby given back.
 inline constexpr std::uint32_t kMobyUpdateRange = 0x30u;  // u8.
 inline constexpr std::uint8_t kOrbRange = 0x40u;
 inline constexpr std::uint16_t kOrbFlags = 0x41u;

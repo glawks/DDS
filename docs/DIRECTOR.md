@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.11.1. Where this text and the code differ, the code is right.
+0.11.2. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -248,6 +248,12 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
 - **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers, the
   ranks; and in 0.10.1 on Oozla that waves and special enemies come and get fought, ammo drops, and the
   changes of pace; in 0.11.0 that the health of a special enemy is read and its bar shown.
+- **Never worked in the real game before 0.11.2, as far as the code and glawks's play show:** enemy health, gun
+  strength and everything else that goes through `rac2.combat.post_hit`, with the count of enemies in a fight
+  that the pacing uses. The hit's request is on OpenRAC's stack at 0xE0000000, which the mod took for a bad
+  address. Any impression of the difficulty from before is of the damage taken, ammo and numbers alone.
+- **Failed in the real game up to 0.11.1:** nanotech drops. OpenRAC's `moby_spawn` refuses an orb, which has no
+  class record; since 0.11.2 the game's own `CreateMoby` makes it. Still to be seen.
 - **Only in tests against a pretend game** (`tests/load_test.cpp`): what 0.11.0 changed (reading the copies'
   data, moved homes, enemies let go of their ground, room to stand, the health bar and the limit on it), and
   the arena rounds.

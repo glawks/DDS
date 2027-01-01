@@ -249,6 +249,8 @@ struct State {
         double full = 0.0;        // The most it had,
         double health = 0.0;      // and has now.
         Stamina stamina{};
+        int hits = 0;             // That post_hit changed,
+        int ticks = 0;            // and how long since the first.
     };
 
     HealthBar bar;             // Of this one:
@@ -554,7 +556,9 @@ template <class Original>
 void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
     const Values& values = state().values;
 
-    if (in_space() || !in_ram(request, kHitDamage + 4u) || !is_enemy(victim)) {
+    // The request is wherever the gun's code made it, as a rule on OpenRAC's stack (0xE0000000), which
+    // is not the game's memory: the game reads it next, so it can be read.
+    if (in_space() || request == 0 || !is_enemy(victim)) {
         original(victim, request);
         return;
     }
@@ -579,6 +583,7 @@ void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
     const float damage = read<float>(request + kHitDamage);
 
     if (special != nullptr && special->full > 0.0 && damage > 0.0f) {
+        ++special->hits;
         scale = special->stamina.take(damage * scale / special->full) * special->full / damage;
     }
 
@@ -1116,6 +1121,7 @@ void update_bar() {
                 hit = &one;
             }
 
+            one.ticks += one.hits > 0;
             one.stamina.step(
                 1.0 / state().disc->ticks_per_second,
                 one.full > 0.0 ? std::max(0.0, before - one.health) / one.full : 0.0,
@@ -1345,7 +1351,8 @@ void check_calls() {
         state().mod->warn("no collision_triangles: no waves and no drops");
     }
 
-    for (const char* name : {state().disc->place_moby, state().disc->spawn_ammo}) {
+    for (const char* name : {state().disc->place_moby, state().disc->spawn_ammo,
+                             state().disc->make_moby}) {
         if (api.function(name) == nullptr) {
             state().mod->warn(std::string("the game's function ") + name + " was not found");
         }
@@ -1925,26 +1932,34 @@ bool arena_limits() {
 
 // Makes `count` health orbs around `at`. Returns how many there were room for.
 int drop_orbs(const Place& at, int count) {
-    const openrac_api& api = state().mod->api();
+    void* make = state().mod->api().function(state().disc->make_moby);
     int made = 0;
 
-    for (int i = 0; i < count && pool_has_room(); ++i) {
-        const float turn = 6.2831853f * static_cast<float>(i) / static_cast<float>(count);
-        const float out = count > 1 ? 0.8f : 0.0f;
-        openrac_moby pose{};
-        pose.size = sizeof pose;
-        pose.position[0] = at.x + out * std::cos(turn);
-        pose.position[1] = at.y + out * std::sin(turn);
-        pose.position[2] = at.z + 0.6f;
-        const int slot = api.moby_spawn(state().mod->handle(), kOrb, &pose);
+    for (int i = 0; make != nullptr && i < count && pool_has_room(); ++i) {
+        const auto orb = reinterpret_cast<std::uint32_t (*)(std::int32_t)>(make)(kOrb);
 
-        // No nanotech crates in this level, so no orbs either.
-        if (slot < 0) {
+        if (!in_ram(orb, kMobyBytes)) {
             break;
         }
 
-        const std::uint32_t orb = moby_at(slot);
         const auto data = read<std::uint32_t>(orb + kMobyPvars);
+
+        // Nothing to run it in this level: given back.
+        if (read<std::uint32_t>(orb + kMobyUpdate) == 0 || !in_ram(data, kSpawnedPvars)) {
+            write<std::uint8_t>(orb + kMobyState, kStateFree);
+            break;
+        }
+
+        const float turn = 6.2831853f * static_cast<float>(i) / static_cast<float>(count);
+        const float out = count > 1 ? 0.8f : 0.0f;
+        write<float>(orb + kMobyPosition, at.x + out * std::cos(turn));
+        write<float>(orb + kMobyPosition + 4, at.y + out * std::sin(turn));
+        write<float>(orb + kMobyPosition + 8, at.z + 0.6f);
+
+        for (std::uint32_t row = 0; row < 3; ++row) {
+            write<float>(orb + kMobyAxes + row * 0x14u, 1.0f);
+        }
+
         write<std::uint32_t>(orb + kMobyParent, orb);
         write<std::uint32_t>(orb + kMobyCollision, 0);
         write<std::uint8_t>(orb + kMobyUpdateRange, kOrbRange);
@@ -1952,14 +1967,16 @@ int drop_orbs(const Place& at, int count) {
             orb + kMobyFlags,
             static_cast<std::uint16_t>(read<std::uint16_t>(orb + kMobyFlags) | kOrbFlags)
         );
-
-        if (in_ram(data, kSpawnedPvars)) {
-            write<std::uint8_t>(data + kOrbPurple, 0);
-        }
-
-        // The game's from here on.
-        api.moby_drive(state().mod->handle(), slot, 0);
+        write<std::uint8_t>(data + kOrbPurple, 0);
         ++made;
+    }
+
+    if (made < count) {
+        state().mod->warn(
+            make == nullptr     ? "nanotech: the game's function was not found"
+            : !pool_has_room()  ? "nanotech: the level has no room for more orbs"
+                                : "nanotech: the game made no orb"
+        );
     }
 
     return made;
@@ -2017,7 +2034,13 @@ void drop_for(std::uint32_t enemy) {
 
     if (const State::OneSpecial* one = special_at(enemy)) {
         special = one->kind;
-        state().mod->info(std::string("special down: ") + kSpecialKinds[special].name);
+        char text[120];
+        std::snprintf(
+            text, sizeof text, "special down: %s, health %.0f, after %d hits in %.1f s",
+            kSpecialKinds[special].name, one->full, one->hits,
+            static_cast<double>(one->ticks) / state().disc->ticks_per_second
+        );
+        state().mod->info(text);
 
         if (one->moby == state().barred) {
             state().bar.beaten(kSpecialKinds[special].last);
@@ -3043,4 +3066,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.1", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.2", dds::load)

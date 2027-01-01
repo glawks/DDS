@@ -2,6 +2,23 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.11.2
+
+Seen in the real game with 0.11.1: beaten Swamp Beasts no longer sink. Special enemies were no tougher than
+others. The cause is from reading the code of OpenRAC and the game; the fix is tested against a pretend game only,
+which now puts a hit where OpenRAC does.
+
+- Fixed: the mod did not change hits that OpenRAC keeps on its own stack, outside the game's memory. So guns
+  and enemies kept their usual strength at every difficulty, lone enemies were not tougher, and special enemies
+  had neither more health nor the limit on how fast they lose it.
+- **Enemies take more hits than before at the harder difficulties, and fewer at the easier ones.** At Very
+  hard with Strength 1, about twice the original.
+- The pacing now sees which enemies you are fighting when you hit them, not only when they die.
+- Fixed: nanotech never dropped ("0 health orbs of 2" in the log of 0.11.1). An orb has no model, and OpenRAC's
+  call to make things refuses what has none; the game's own function makes it now. The log says why when one
+  can't come.
+- The log says how many hits and seconds each special enemy took.
+
 ## 0.11.1
 
 From the first log and picture of 0.11.0 (Oozla): the health bar works and is clear of the game's panel. The

@@ -50,7 +50,8 @@ namespace {
 
 constexpr std::uint32_t kMemory = 0x00800000u;
 constexpr std::uint32_t kEnemyInfo = 0x500000u, kCrateInfo = 0x500100u, kMobys = 0x600000u;
-constexpr std::uint32_t kCrate = 0x700000u, kHeroAt = 0x700100u, kShot = 0x700200u, kRequest = 0x700300u;
+constexpr std::uint32_t kCrate = 0x700000u, kHeroAt = 0x700100u, kShot = 0x700200u;
+constexpr std::uint32_t kStack = 0xE0000000u, kRequest = kStack + 0xFFF00u;  // A hit's request is on OpenRAC's stack.
 constexpr int kEnemies = 10, kGun = 22, kRow = 7;
 
 std::uint8_t* g_mem;
@@ -243,16 +244,21 @@ std::uint32_t game_ammo(std::uint32_t place, std::int32_t item, std::int32_t rou
 }
 int g_orbs, g_painted;
 std::uint32_t moby_address(int slot);
-int host_spawn(openrac_mod*, int oclass, const openrac_moby* pose) {
-    CHECK(oclass == 0x326 && pose->size == sizeof *pose && pose->position[2] > 0.5f);
-    const auto m = moby_address(900 + g_orbs);
+// An orb has no class record, so OpenRAC refuses it; the game's own function makes it.
+int host_spawn(openrac_mod*, int, const openrac_moby*) { return OPENRAC_HOOK_UNKNOWN; }
+std::uint32_t game_make(std::int32_t oclass) {
+    CHECK(oclass == 0x326);
+    const auto m = moby_address(900 + g_orbs++);
+    std::memset(g_mem + m, 0, kMobyBytes);
     put<std::uint32_t>(m + kMobyPvars, 0x6F0000u);
-    return 900 + g_orbs++;
+    put<std::uint32_t>(m + kMobyUpdate, 0x300000u);
+    return m;
 }
 int host_drive(openrac_mod*, int slot, int on) { CHECK(slot >= 900 && on == 0); return OPENRAC_HOOK_OK; }
 int host_paint(openrac_mod*, openrac_gaddr, std::uint32_t material, std::uint32_t) { CHECK(OPENRAC_MOBY_MATERIAL_KIND(material) == OPENRAC_MOBY_MATERIAL_ENERGY); ++g_painted; return OPENRAC_HOOK_OK; }
 void* host_function(const char* name) {
     if (!std::strcmp(name, g_disc->spawn_ammo)) return (void*)game_ammo;
+    if (!std::strcmp(name, g_disc->make_moby)) return (void*)game_make;
     CHECK(!std::strcmp(name, g_disc->place_moby));
     return (void*)game_settle;
 }
@@ -408,6 +414,7 @@ int main(int argc, char** argv) {
     CHECK(g_mem);
     lay_memory(g_mem, kMemory);
     lay_memory(g_mem + kPortRoom, kPortRoomSize);
+    lay_memory(g_mem + kStack, 0x100000u);
 
     static openrac_api api{};
     api.size = sizeof api;
@@ -922,7 +929,9 @@ int main(int argc, char** argv) {
                 g_tick(g_tick_user, 0);
                 g_frame(g_frame_user);
                 CHECK(shows(special.name) && std::fabs(g_trail_at - 202) < 0.1 && std::fabs(g_trail_wide - 156) < 0.1);
+                g_log.clear();
                 kill(m);
+                CHECK(told("special down: ") == 1 && told("after 0 hits") == 0);
                 CHECK(shows(special.last) && !shows(special.name));
                 CHECK((int)g_ammo_items.size() == (kind == kCourier ? 3 : 1) && g_orbs == (kind == kCourier ? 10 : 5));
                 CHECK(g_ammo_items[0] == kGun && g_ammo_at == m + kMobyPosition && std::fabs(hit(m, kShot) - 10) < 0.2);
@@ -989,7 +998,7 @@ int main(int argc, char** argv) {
         CHECK(low.first >= 3 && low.first <= 6 && low.second >= 3 && low.second <= 7);
         CHECK(drop(-10000, 20, 100).first > low.first && drop(10000, 20, 100).first < low.first);
         const auto orb = moby_address(900);
-        CHECK(get<std::uint32_t>(orb + kMobyParent) == orb && (get<std::uint16_t>(orb + kMobyFlags) & 0x41) == 0x41);
+        CHECK(get<std::uint32_t>(orb + kMobyParent) == orb && (get<std::uint16_t>(orb + kMobyFlags) & 0x41) == 0x41 && get<float>(orb + kMobyPosition + 8) > 0.5f && get<float>(orb + 0xE8) == 1.0f);
         CHECK(drop(0, 100, 100).first == 0 && drop(0, 20, 900).second == 0);
         // The same one twice counts once; one far off drops nothing.
         start(-10000);
