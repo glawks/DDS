@@ -4,9 +4,9 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.11.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
-enemies and ammo drops are seen working in the real game. What 0.11.0 changes (enemies let go of their ground,
-the health bar, tougher special enemies) and the arena rounds are tested against a pretend game only.
+**0.11.1 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+enemies and ammo drops are seen working in the real game. The health bar too. What 0.11 changes otherwise
+(enemies let go of their ground, tougher special enemies) and the arena rounds are tested against a pretend game only.
 
 [How the director works](docs/DIRECTOR.md) explains the whole system, its numbers and its weak points, for
 anyone reviewing or changing it.

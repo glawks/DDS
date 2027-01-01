@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.11.0. Where this text and the code differ, the code is right.
+0.11.1. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -178,7 +178,8 @@ each kind that is copied, where those numbers are. As a copy is held, they are r
 `kFreed` in the same file lists kinds that are let go when they come (2466 Swamp Beast, 2501 Brute, 2638
 Chickenbot): the numbers that tie them become -1, which their code takes as "no area" and then sees by
 distance. They count as free, whatever their numbers. One that waits in water, a drop ship or on its way in
-is put in the state in which it fights. A Swamp Beast with nobody in sight walks to its home, so its home is
+is put in the state in which it fights; a Swamp Beast is set up anew by the game's own code, where it came.
+One sent that has no health left for 5 s but is still there is taken away by the mod, as a kill. A Swamp Beast with nobody in sight walks to its home, so its home is
 kept at the player. The Brute's and Chickenbot's part is from the OpenRAC Commando fork, seen working by its
 authors; the Swamp Beast's is from reading the decompiled code. Other kinds are not on the list because
 their attack needs their area (2633, the Mutant Firefly), or because nobody has worked them out yet.
@@ -246,7 +247,7 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
 
 - **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers, the
   ranks; and in 0.10.1 on Oozla that waves and special enemies come and get fought, ammo drops, and the
-  changes of pace.
+  changes of pace; in 0.11.0 that the health of a special enemy is read and its bar shown.
 - **Only in tests against a pretend game** (`tests/load_test.cpp`): what 0.11.0 changed (reading the copies'
   data, moved homes, enemies let go of their ground, room to stand, the health bar and the limit on it), and
   the arena rounds.

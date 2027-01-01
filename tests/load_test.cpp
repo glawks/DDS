@@ -812,6 +812,7 @@ int main(int argc, char** argv) {
             put<std::uint8_t>(m + kMobyBehavior, s % 2 ? 1 : 3);
             put<std::int32_t>(d + 0x390, 7);
             put<std::int32_t>(d + 0x14C, 7);
+            put<std::int32_t>(d + 0x374, 1);
             put<float>(m + kMobySphere, 1024.0f * 20), put<float>(m + kMobySphere + 12, 1024.0f);
         }
         put<float>(kHeroAt + kMobyPosition, -45.0f);  // Too far for one that keeps to its ground.
@@ -821,9 +822,11 @@ int main(int argc, char** argv) {
         CHECK(out().size() == 3);
         for (int s : out()) {
             const auto m = moby_address(s), d = copy_data(s);
-            for (std::uint32_t at : {0x390u, 0x394u, 0x398u, 0x30Cu, 0x364u, 0x14Cu, 0xDCu}) CHECK(get<std::int32_t>(d + at) == -1);
+            for (std::uint32_t at : {0x390u, 0x394u, 0x398u, 0x308u, 0x30Cu, 0x364u, 0x14Cu, 0xDCu, 0x380u}) CHECK(get<std::int32_t>(d + at) == -1);
             CHECK(get<float>(d + 0x388) == kSight && near(get<float>(d + kHomeAt), -45) && get<float>(d + kHomeAt + 0x10) == 77.0f);
-            CHECK(get<std::uint8_t>(m + kMobyState) == (s % 2 ? 1 : 2) && get<std::uint8_t>(m + kMobyBehavior) == 3);
+            // The one in the water is set up anew, by the game's own code; the one on land goes on.
+            CHECK(get<std::uint8_t>(m + kMobyState) == (s % 2 ? 0 : 2) && get<std::uint8_t>(m + kMobyBehavior) == (s % 2 ? 0 : 3));
+            CHECK(get<std::int32_t>(d + 0x374) == 0);
             // Its ball went along: as far from where it was as the level's first enemy at 20.
             CHECK(std::fabs(get<float>(m + kMobySphere) / 1024 - 20 - (get<float>(m + kMobyPosition) - 20 - (s - 100) % 8)) < 0.1);
         }
@@ -930,6 +933,28 @@ int main(int argc, char** argv) {
                 CHECK(!shows(special.last) && g_rects == 0);
             }
             CHECK(found == 1);
+        }
+        // One that the game leaves there with no health (a Swamp Beast of 0.11.0) is taken away: counted
+        // once, its bar closed. Not while it still falls.
+        {
+            const auto again = std::exchange(g_restart, nullptr);
+            start(0);
+            g_restart = again;
+            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x50); put<float>(d + 0x50, 40.0f); }
+            ++g_asked_special;
+            g_tick(g_tick_user, 0);
+            play(6);
+            g_killed.clear();
+            g_log.clear();
+            CHECK(!out().empty());
+            const int one = out().front();
+            put<float>(copy_data(one) + 0x50, 0.0f);
+            play(4);
+            CHECK(g_killed.empty());
+            play(2);
+            CHECK(g_killed == std::vector<int>{one} && told("had no health left but stayed") == 1);
+            play(10);
+            CHECK(g_killed.size() == 1 && told("had no health left but stayed") == 1);
         }
         // They come by themselves too, but not when switched off.
         for (bool on : {true, false}) {

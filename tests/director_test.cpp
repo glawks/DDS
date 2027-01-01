@@ -418,7 +418,7 @@ int main() {
         for (std::uint32_t at : one.homes) CHECK(at + 12 <= one.bytes);
     }
     CHECK(freed(2859) == nullptr && freed(2633) == nullptr);
-    CHECK(wake(2466, 0, 1).now && wake(2466, 7, 3).now && !wake(2466, 2, 3).now && !wake(2466, 0, 7).now);
+    CHECK(wake(2466, 0, 0).now && wake(2466, 0, 1).now && wake(2466, 0, 1).behavior == 0 && wake(2466, 7, 3).now && !wake(2466, 2, 3).now && !wake(2466, 0, 7).now);
     CHECK(wake(2501, 13, 0).now && !wake(2501, 16, 0).now && !wake(2501, 1, 0).now && wake(2638, 13, 0).state == 9);
     CHECK(!wake(2638, 9, 2).now && !wake(2633, 13, 0).now);
     // Room to stand: a wall two away, one at one away, a thin post between two lines, a low roof, a

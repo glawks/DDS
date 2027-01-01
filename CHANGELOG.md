@@ -2,6 +2,16 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.11.1
+
+From the first log and picture of 0.11.0 (Oozla): the health bar works and is clear of the game's panel. The
+cause below is from reading the game's code, and the fix is tested against a pretend game only.
+
+- Fixed: a beaten Bodyguard sank into the ground and never counted as dead. The Swamp Beasts sent had never
+  been set up by the game, and 0.11.0 skipped that step. Now the game sets them up where they come.
+- Any enemy of a wave left with no health for 5 seconds is taken away and counts as a kill. The log says so.
+- The log tells the state in which each enemy came.
+
 ## 0.11.0
 
 From the first session in which waves came (0.10.1, Oozla): they do come, get fought, and drop ammo. What is

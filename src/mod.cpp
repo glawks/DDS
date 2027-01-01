@@ -73,6 +73,7 @@ constexpr double kIncomingSeconds = 2.0;
 constexpr double kSpecialSeconds = 4.0;  // The same for a special enemy.
 constexpr float kDropNear = 40.0f;       // Only enemies that die this near drop anything more.
 constexpr double kDiesAgain = 5.0;       // An enemy that dies again this soon died once.
+constexpr double kFallenSeconds = 5.0;   // An enemy with no health that is still there after this is stuck.
 constexpr double kReportSeconds = 10.0;  // After a wave enemy came: the log says how it does.
 
 constexpr double kNoticeSeconds = 2.5;
@@ -142,6 +143,9 @@ struct Sent {
     std::uint8_t state = 0;  // Its own state as it came,
     bool stirred = false;    // which has changed since.
     bool near = true;        // It belongs near there: else how it does says nothing of its kind.
+    bool alive = false;      // Its health was seen over nothing,
+    bool died = false;       // and the game has recorded its death.
+    int fallen = 0;          // Looks since its health was gone without that.
     std::uint32_t lead = 0;  // The place in its data that it walks to, kept at Ratchet; 0 for none.
 };
 
@@ -500,6 +504,10 @@ template <class Original>
 void record_death(Original original, std::uint32_t moby, std::int32_t flags, std::int32_t arg) {
     // Asked first: the game may clear the moby.
     const bool enemy = !in_space() && is_enemy(moby) && first_death(moby);
+
+    for (Sent& sent : state().sent) {
+        sent.died |= sent.moby == moby;
+    }
 
     // Before too: they come from where it is.
     if (enemy) {
@@ -1000,6 +1008,10 @@ void free_it(const Reserve& reserve, const Place& to) {
         if (off != 0) {
             write<std::int32_t>(data + off, -1);
         }
+    }
+
+    if (how.zero != 0) {
+        write<std::int32_t>(data + how.zero, 0);
     }
 
     for (const std::uint32_t off : how.homes) {
@@ -2250,8 +2262,9 @@ bool send_one(const Place& hero) {
         const Reserve::Piece& self = reserve.pieces[0];
         state().sent.push_back({self.moby, self.oclass, spot, ticks(kReportSeconds),
                                 flat_distance(spot, hero), false,
-                                read<std::uint8_t>(self.moby + kMobyState), false, near,
+                                read<std::uint8_t>(self.moby + kMobyState), false, near, false, false, 0,
                                 reserve.freed != nullptr ? reserve.freed->lead : 0u});
+        watch(self.moby);
         state().spot_turn = std::fmod(state().spot_turn + 0.27f, 1.0f);
 
         if (state().pacer.sent() == 0) {
@@ -2278,15 +2291,74 @@ bool send_one(const Place& hero) {
         char text[240];
         std::snprintf(
             text, sizeof text, "wave: enemy %d, class %d%s, at %.0f %.0f %.0f, %.0f from you and %.0f from its own ground, "
-            "%d of its places moved%s",
+            "%d of its places moved, state %d/%d%s",
             state().pacer.sent(), self.oclass, keeps ? " (keeps to its ground)" : "", spot.x, spot.y, spot.z, flat_distance(spot, hero),
-            flat_distance(spot, reserve.home), homes, behind ? "" : " (perhaps in view)"
+            flat_distance(spot, reserve.home), homes, read<std::uint8_t>(self.moby + kMobyState),
+            read<std::uint8_t>(self.moby + kMobyBehavior), behind ? "" : " (perhaps in view)"
         );
         state().mod->info(text);
         return true;
     }
 
     return false;
+}
+
+// Where an enemy's health is, 0 when its data has not the usual blocks in its first `bytes`.
+std::uint32_t health_block(std::uint32_t moby, std::uint32_t bytes) {
+    const auto data = read<std::uint32_t>(moby + kMobyPvars);
+
+    if ((read<std::uint16_t>(moby + kMobyFlags) & kFlagHasBlocks) == 0 || bytes < 4u || !in_ram(data, bytes)) {
+        return 0;
+    }
+
+    const auto block = read<std::uint32_t>(data);
+    return block >= data && block + kBlockDamage + kBlockDamages <= data + bytes ? block : 0u;
+}
+
+// Twice a second: one sent that has no health left, but that the game does not take away, is taken away
+// here, as a kill. With look_around.
+void end_fallen() {
+    for (std::size_t i = 0; i < state().sent.size(); ++i) {
+        Sent& sent = state().sent[i];
+
+        if (sent.died || !still_there(sent.moby, sent.oclass)) {
+            continue;
+        }
+
+        const std::uint32_t block = health_block(sent.moby, kPvarsMost);
+
+        if (block == 0) {
+            continue;
+        }
+
+        const float health = read<float>(block + kBlockHealth);
+        sent.alive |= health > 0.0f;
+        sent.fallen = sent.alive && health <= 0.0f ? sent.fallen + 1 : 0;
+
+        if (sent.fallen * kLookSeconds < kFallenSeconds) {
+            continue;
+        }
+
+        sent.died = true;
+        state().mod->warn(
+            "class " + std::to_string(sent.oclass) + " had no health left but stayed (state "
+            + std::to_string(read<std::uint8_t>(sent.moby + kMobyState)) + ", behavior "
+            + std::to_string(read<std::uint8_t>(sent.moby + kMobyBehavior)) + "): taken away"
+        );
+
+        if (first_death(sent.moby)) {
+            enemy_hit(sent.moby);
+            drop_for(sent.moby);
+            state().director.killed();
+            state().pacer.killed();
+            refresh_values();
+        }
+
+        const auto first = read<std::uint32_t>(at(state().disc->moby_table));
+        state().mod->api().moby_kill(
+            state().mod->handle(), static_cast<int>((sent.moby - first) / kMobyBytes)
+        );
+    }
 }
 
 // Those sent that would stay where they came come to Ratchet instead: where they walk to with nobody in
@@ -2458,6 +2530,7 @@ void update_waves() {
 
     if (look_around(hero)) {
         lead_sent(hero);
+        end_fallen();
     }
 
     state().pace_chance = std::fmod(state().pace_chance + 0.6180339887, 1.0);
@@ -2970,4 +3043,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.1", dds::load)

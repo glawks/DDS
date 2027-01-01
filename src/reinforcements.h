@@ -114,7 +114,8 @@ int kept_by(int oclass, int path, Number number) {
 struct Freed {
     int oclass;
     std::uint32_t bytes;                 // The least data it has.
-    std::array<std::uint32_t, 7> none;   // s32s that become -1; 0 ends.
+    std::array<std::uint32_t, 9> none;   // s32s that become -1; 0 ends.
+    std::uint32_t zero;                  // And one that becomes 0, 0 for none.
     std::array<std::uint32_t, 2> homes;  // Places that become where it comes; 0 ends.
     std::uint32_t sight;                 // f32: how far it sees without an area, 0 for no such number;
     std::uint32_t lead;                  // and the place it walks to with nobody in sight, 0 for none.
@@ -123,10 +124,11 @@ struct Freed {
 inline constexpr float kSight = 30.0f;  // At least this far.
 
 inline constexpr Freed kFreed[] = {
-    // Swamp Beast: its areas to see by, its chase and jump paths, its movement's and its fall's path.
-    {2466, 0x3A0, {0x390, 0x394, 0x398, 0x30C, 0x364, 0x14C, 0xDC}, {0x200, 0}, 0x388, 0x200},
-    {2501, 0x35C, {0x320, 0x328}, {0x340, 0x350}, 0, 0},  // Brute: its route, and the squad it calls.
-    {2638, 0x2EC, {0x210, 0x218}, {0x2E0, 0}, 0, 0},      // Chickenbot: its target and its area.
+    // Swamp Beast: its areas to see by, its start, chase and jump paths, its movement's and its fall's
+    // path, where it walks off to; and whether it starts as if jumping.
+    {2466, 0x3A0, {0x390, 0x394, 0x398, 0x308, 0x30C, 0x364, 0x14C, 0xDC, 0x380}, 0x374, {0x200, 0}, 0x388, 0x200},
+    {2501, 0x35C, {0x320, 0x328}, 0, {0x340, 0x350}, 0, 0},  // Brute: its route, and the squad it calls.
+    {2638, 0x2EC, {0x210, 0x218}, 0, {0x2E0, 0}, 0, 0},      // Chickenbot: its target and its area.
 };
 
 inline const Freed* freed(int oclass) {
@@ -145,8 +147,11 @@ struct Wake {
 
 inline Wake wake(int oclass, int state, int behavior) {
     switch (oclass) {
-        case 2466:  // In the water (to 2), or led by a path that it is taken away at the end of.
-            return {behavior < 3 || (behavior == 3 && state >= 6), 1, 3};
+        case 2466:
+            // Not set up yet (0), in the water (to 2), or led by a path that it is taken away at the end
+            // of: set up anew where it comes. Put straight into its fight, one that had never been set up
+            // could not die: its first fall set it up, with no health, under the ground (0.11.0).
+            return {behavior < 3 || (behavior == 3 && state >= 6), 0, 0};
         case 2501:
             return {state >= 13 && state <= 22 && state != 16, 1, 0};
         case 2638:
