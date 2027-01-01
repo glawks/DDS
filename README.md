@@ -4,13 +4,13 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.20.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.21.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
 Bodyguard's charge and the Intern's dash are seen working on Oozla's Swamp Beasts, and the charge on Tabora. Their
 timing of 0.14.2, which hits no longer stop, is played and liked. So is the Vendor's
-flight of 0.15.0, straight on. Its way round corners of 0.16.0, all the moves on Maktar, the dash on Tabora and the
+flight of 0.15.0, straight on. Its way round corners of 0.16.0, all of 0.17.0 to 0.21.0 (Smarter navigation, below), all the moves on Maktar, the dash on Tabora and the
 arena rounds everywhere still have to be played.
 
 [How the director works](docs/DIRECTOR.md) explains the whole system, its numbers and its weak points, for
@@ -110,9 +110,10 @@ On Harder and Very hard, every other enemy of a wave comes up behind you: 15 to 
 the picture, where it can walk straight at you. **WATCH YOUR BACK!** on screen says so as it comes. Where there is no
 such place it comes as the others do. On Normal and easier none is sent there on purpose.
 
-A Swamp Beast of a wave with a wall between you, or that comes no nearer for two seconds, is led to you: round the
+A Swamp Beast, Thugs-4-Less Brute, Chickenbot or Crawler of a wave with a wall between you, or that comes no nearer for two seconds, is led to you: round the
 walls by the map, or by your trail where the map does not reach. The mod only changes the place it walks to, and the game's own code takes
-it there; hits stop it as ever. So on Harder and Very hard it may also start round a corner, out of your sight.
+it there; hits stop it as ever. So on Harder and Very hard it may also start round a corner, out of your sight, and one at a time goes round to your
+side before it comes at you. None of this has been played in the real game yet.
 
 Off: no map, no trail, and the Vendor runs straight away from you as in 0.15.0. Turn it off if
 the game stutters or enemies move oddly, and say so.

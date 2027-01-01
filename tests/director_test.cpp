@@ -793,6 +793,13 @@ int main() {
         while (!map.step(kMapEachTick, [](int) { return true; })) {}
         Walks walks;
         walks.from(map, map.nearest({0.5f, 0.5f, 0}), kNoWay, [](int, float) { return true; });
+        // A place to his side: on the side asked for if there is floor, else the other.
+        for (float side : {1.0f, -1.0f}) {
+            const int cell = side_cell(map, walks, MapPoint{0.5f, 0.5f, 0}, MapPoint{0.5f, -18, 0}, side);
+            CHECK(cell >= 0 && map.point(cell).x * side > 5 && std::fabs(map.point(cell).y) < 5);
+            const int shut = side_cell(map, walks, MapPoint{0.5f, 0.5f, 0}, MapPoint{-18, 0.5f, 0}, -side);  // One side is over the wall.
+            CHECK(shut >= 0 && map.point(shut).y < 0);
+        }
         float x = 0.5f, y = 12.5f;
         int turns = 0, last = -1;
         for (int i = 0; i < 400 && std::hypot(x, y) > 2; ++i) {

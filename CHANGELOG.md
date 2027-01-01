@@ -2,6 +2,16 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.21.0
+
+Tested against a pretend game only. The states and places of each kind are from the decompiled code.
+
+- **Brutes, Chickenbots and Tabora's Crawlers find their way round walls too**, as the Swamp Beasts do since 0.20.0. They are held in
+  the state in which their own code walks to a place, and then go on fighting. Not Chickenbots on Jamming Array's
+  small planet. Brutes stand and shoot, so for them it means walking to where they can see you.
+- **Some come from the side**, on Harder and Very hard only: one at a time, with four seconds between, goes round to your left or right
+  before it comes at you. "route: ... led round to your side" in the log.
+
 ## 0.20.0
 
 Tested against a pretend game only. Where a Swamp Beast keeps the places it walks to is from the decompiled code.

@@ -182,6 +182,8 @@ struct Sent {
     Follow follow;           // Led round walls to him,
     MapPoint corner;         // by way of this,
     bool by_trail = false;   // on his trail, not the map.
+    bool side = false;       // It goes round to his side,
+    bool sided = false;      // or has.
 };
 
 // An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
@@ -306,6 +308,11 @@ struct State {
     TrailWalks him_trail;          // And from his point of the trail,
     int him_point = -1;
     int him_ticks = 0;             // for so many ticks more.
+    Walks side_walks;              // From the place at his side that one goes to now,
+    int side_map = -1;             // on this map.
+    float side_first = 1.0f;       // The left or the right is tried first.
+    std::uint32_t sider = 0;       // That one, 0 for none,
+    int side_wait = 0;             // and ticks until there may be another.
     double lead_worst = 0.0;       // Milliseconds of the slowest tick of it.
     int routes_told = 0;           // Lines in the log in this level.
     int trail_try = 0;             // Of kBackTries, for the enemy to come next.
@@ -1826,7 +1833,9 @@ void set_enemy_count(int level) {
     state().map_told = 0.0;
     state().back_ticks = state().back_wait = 0;
     state().route_wanted = state().routes_told = 0;
-    state().him_map = state().him_point = -1;
+    state().him_map = state().him_point = state().side_map = -1;
+    state().sider = 0;
+    state().side_wait = 0;
     begin_trail(level);
     state().bar = HealthBar{};
     state().barred = 0;
@@ -2752,7 +2761,7 @@ void bring(int which, const Place& spot, const Place& hero, bool near, const cha
                             flat_distance(spot, hero), false,
                             read<std::uint8_t>(self.moby + kMobyState), false, near, false, false, 0,
                             reserve.freed != nullptr ? reserve.freed->lead : 0u,
-                            reserve.freed != nullptr, spot, flat_distance(spot, hero), false, false, {}, {}});
+                            reserve.freed != nullptr, spot, flat_distance(spot, hero), false, false, {}, {}, false, false, false});
     watch(self.moby);
     state().spot_turn = std::fmod(state().spot_turn + 0.27f, 1.0f);
 
@@ -3259,7 +3268,7 @@ void update_map(const Place& hero) {
     }
 
     state().map = making;
-    state().him_map = -1;
+    state().him_map = state().side_map = -1;
     state().mapping = false;
     state().map_wait = ticks(kMapSeconds);
 
@@ -3728,6 +3737,97 @@ bool find_route(const Place& here, const Place& hero, Route& out) {
     return true;
 }
 
+// The way to a place at his side, for the one that goes there; false when there is none. A new map has a new place.
+bool find_side(const Place& here, const Place& hero, Route& out) {
+    auto& s = state();
+
+    if (s.map < 0) {
+        return false;
+    }
+
+    const auto& map = s.maps[static_cast<std::size_t>(s.map)];
+    Route ahead;  // Which also sees to him_walks.
+
+    if (!find_route(here, hero, ahead) || ahead.by_trail) {
+        return false;
+    }
+
+    const int own = map.nearest({here.x, here.y, here.z});
+
+    if (s.side_map != s.map) {
+        const MapPoint him{hero.x, hero.y, hero.z}, self{here.x, here.y, here.z};
+        const int cell = side_cell(map, s.him_walks, him, self, s.side_first);
+
+        if (cell < 0) {
+            return false;
+        }
+
+        s.side_map = s.map;
+        s.side_walks.from(map, cell, kSideFar * 2.0f, [&](int at, float) { return s.him_walks.to(at) >= kSideKeep; });
+    }
+
+    if (own < 0 || !(s.side_walks.to(own) < kNoWay)) {
+        return false;
+    }
+
+    out = {map.point(next_corner(map, s.side_walks, own, kCornerMost)), s.side_walks.to(own), false, false};
+    out.clear = out.left <= kSideThere;
+    return true;
+}
+
+// It goes by its own code again, in the state its kind goes on with.
+void stop_leading(Sent& sent, const Steer& how) {
+    if (sent.side) {
+        sent.side = false;
+        sent.sided = true;
+        state().sider = 0;
+        state().side_first = -state().side_first;
+        state().side_wait = ticks(kSideAgain);
+    }
+
+    if (!still_there(sent.moby, sent.oclass)) {
+        return;
+    }
+
+    if (how.ends != 0) {
+        write<std::int32_t>(read<std::uint32_t>(sent.moby + kMobyPvars) + how.ends, 0);
+    }
+
+    if (how.after >= 0 && read<std::uint8_t>(sent.moby + kMobyState) == how.state) {
+        start_state(sent.moby, how.after, how.behavior);
+    }
+}
+
+// On towards its corner: this tick of it.
+void lead_on(const Sent& sent, const Steer& how) {
+    const auto data = read<std::uint32_t>(sent.moby + kMobyPvars);
+
+    if (how.state >= 0) {
+        if (read<std::uint8_t>(sent.moby + kMobyState) != how.state
+            || read<std::uint8_t>(sent.moby + kMobyBehavior) != how.behavior) {
+            start_state(sent.moby, how.state, how.behavior);
+        }
+
+        write<std::uint16_t>(sent.moby + kMobyStateTime, 1);  // Or it would stop for a rest.
+    }
+
+    if (how.seq >= 0 && read<std::uint8_t>(sent.moby + kMobyNextSeq) != how.seq) {
+        fresh_pose(sent.moby, how.seq);
+    }
+
+    for (const std::uint32_t at : how.holds) {
+        if (at != 0) {
+            write<std::int32_t>(data + at, std::max(read<std::int32_t>(data + at), kHeldFrames));
+        }
+    }
+
+    for (const std::uint32_t goal : how.goals) {
+        if (goal != 0) {
+            put_place(data + goal, {sent.corner.x, sent.corner.y, sent.corner.z});
+        }
+    }
+}
+
 void tell_route(const Sent& sent, const char* what, double took, float away) {
     if (++state().routes_told > kRoutesTold) {
         return;
@@ -3752,6 +3852,16 @@ void lead_enemies(const Place& hero) {
     const double tick = 1.0 / s.disc->ticks_per_second;
     s.him_ticks -= s.him_ticks > 0;
     ++s.lead_turn;
+    s.side_wait -= s.side_wait > 0;
+    const bool sides = s.director.tier() >= kSideTier;
+
+    // The one that went round is gone, or no longer looked at.
+    if (s.sider != 0 && std::none_of(s.sent.begin(), s.sent.end(), [&](const Sent& one) {
+            return one.side && one.moby == s.sider && !one.died && still_there(one.moby, one.oclass);
+        })) {
+        s.sider = 0;
+    }
+
 
     for (std::size_t i = 0; i < s.sent.size(); ++i) {
         Sent& sent = s.sent[i];
@@ -3763,6 +3873,10 @@ void lead_enemies(const Place& hero) {
 
         if (!s.navigation || s.dead || hero_health() <= 0 || !still_there(sent.moby, sent.oclass)
             || (read<std::uint16_t>(sent.moby + kMobyFlags) & kFlagOwnAxes) != 0) {
+            if (sent.follow.led()) {
+                stop_leading(sent, *how);
+            }
+
             if (sent.follow.wants()) {
                 sent.follow.end(kOnItsOwn);
             }
@@ -3778,7 +3892,6 @@ void lead_enemies(const Place& hero) {
             continue;
         }
 
-        const auto data = read<std::uint32_t>(sent.moby + kMobyPvars);
         const Place here = place_of(sent.moby);
         const float away = flat_distance(here, hero);
         const bool turn = (s.lead_turn + static_cast<int>(i) * 5) % every == 0;
@@ -3803,12 +3916,30 @@ void lead_enemies(const Place& hero) {
             }
         }
 
+        // On Harder and up one at a time that could come straight goes round to his side first.
+        if (sides && !sent.sided && !sent.follow.wants() && away >= kSideNear && away <= kSideFar) {
+            s.route_wanted = std::max(s.route_wanted, ticks(1.0));
+            Route route;
+            s.side_map = turn && s.sider == 0 && s.side_wait == 0 ? -1 : s.side_map;
+
+            if (turn && s.sider == 0 && s.side_wait == 0 && sent.follow.looks() && find_side(here, hero, route)) {
+                sent.side = true;
+                s.sider = sent.moby;
+                sent.corner = route.corner;
+                sent.follow.ask(true);
+                sent.follow.lead(route.left);
+                tell_route(sent, "led round to your side", 0.0, away);
+                lead_on(sent, *how);
+                continue;
+            }
+        }
+
         if (sent.follow.wants()) {
             s.route_wanted = ticks(3.0);
 
             if (turn) {
                 Route route;
-                const bool found = find_route(here, hero, route);
+                const bool found = sent.side ? find_side(here, hero, route) : find_route(here, hero, route);
 
                 if (found && !sent.follow.led()) {
                     sent.follow.lead(route.left);
@@ -3824,6 +3955,14 @@ void lead_enemies(const Place& hero) {
             }
         }
 
+        if (sent.side && (sent.follow.time() > kSideMost || away < kFights)) {
+            sent.follow.end(kOnItsOwn);
+        }
+
+        if (was_led && !sent.follow.led()) {
+            stop_leading(sent, *how);
+        }
+
         if (!was_led && sent.follow.led()) {
             tell_route(sent, sent.by_trail ? "led, by your trail" : "led, by the map", 0.0, away);
         } else if (wanted && !sent.follow.wants() && (was_led || sent.follow.gave_up())) {
@@ -3834,11 +3973,7 @@ void lead_enemies(const Place& hero) {
             continue;
         }
 
-        for (const std::uint32_t goal : how->goals) {
-            if (goal != 0) {
-                put_place(data + goal, {sent.corner.x, sent.corner.y, sent.corner.z});
-            }
-        }
+        lead_on(sent, *how);
     }
 }
 
@@ -4614,4 +4749,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.20.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.21.0", dds::load)

@@ -197,7 +197,7 @@ std::uint32_t moby_address(int slot);
 int g_lines, g_settled;
 // Laid out as the game's: an original's data is large, a copy's as large, in the port's room, and a
 // spawned moby has 0x80 bytes, slot after slot. An enemy's home and its gun are far into its data.
-constexpr std::uint32_t kDataBytes = 0x400u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
+constexpr std::uint32_t kDataBytes = 0x500u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
 std::uint32_t original_data(int slot) { return 0x720000u + (std::uint32_t)slot * kDataBytes; }
 std::uint32_t copy_data(int copy) { return kPortRoom + 0x1000u + (std::uint32_t)(copy - 100) * kDataBytes; }
 std::uint32_t part_data(int slot) { return 0x690000u + (std::uint32_t)slot * 0x80u; }
@@ -728,7 +728,7 @@ int main(int argc, char** argv) {
         };
         const auto out = [&] { std::vector<int> v; for (int s : g_copy_slots) if (s < 500 && !held(s)) v.push_back(s); return v; };
         const auto a_wave = [] (std::size_t n) { return n >= 2 && n <= 4; };
-        const auto told = [] (const char* what) { int n = 0; for (std::size_t at = 0; (at = g_log.find(what, at)) != std::string::npos; ++at) ++n; return n; };
+        const auto told = [] (const std::string& what) { int n = 0; for (std::size_t at = 0; (at = g_log.find(what, at)) != std::string::npos; ++at) ++n; return n; };
         const auto play = [&] (double seconds) { for (int i = 0; i < seconds * disc.ticks_per_second; ++i) frame(); };
         start(0);
         CHECK(g_copies == 16 && out().empty());  // Two each of the eight that may.
@@ -1400,6 +1400,68 @@ int main(int argc, char** argv) {
             g_restart = was;
         }
         g_navigation = true;
+        // The other kinds: each in the state in which its code walks to a place, and let go in the one it fights in. And on
+        // Harder and up one that could come straight comes round by his side.
+        g_reach = "all";
+        struct Kind { int kind, level, state, behavior; std::uint32_t goal; int led, led_behavior, after; };
+        for (const Kind& k : {Kind{2501, 2, 10, 2, 0x340, 6, 2, 10}, Kind{2638, 2, 9, 2, 0x2F0, 5, 2, 9}, Kind{2502, 8, 8, 0, 0x3F0, 7, 1, 7}, Kind{2466, 1, 2, 3, 0x2E0, 2, 3, 2}})
+        for (int how = 0; how < 3; ++how) {  // Round a wall; round to his side; straight, as it is not so hard.
+            g_specials_on = false;
+            g_kind = k.kind;
+            g_level = k.level;
+            CHECK(load(&api, handle) == 0);
+            start(how == 1 ? 10000 : 0);
+            const auto was = std::exchange(g_restart, nullptr);
+            put<float>(kHeroAt + kMobyPosition, 0.0f), put<float>(kHeroAt + kMobyPosition + 4, 0.0f);
+            frame();
+            g_asked = 1;
+            g_tick(g_tick_user, 0);
+            play(1);
+            const auto m = moby_address(out().at(0));
+            for (int s : out()) if (moby_address(s) != m) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFD);
+            const std::uint32_t data = get<std::uint32_t>(m + kMobyPvars), goal = data + k.goal;
+            put<std::uint32_t>(data, data + 0x20), put<std::uint8_t>(data + 0x20 + 0x14, 4), put<float>(data + 0x20, 40.0f);
+            put<std::uint8_t>(m + kMobyState, k.state), put<std::uint8_t>(m + kMobyBehavior, k.behavior);
+            put<float>(m + kMobyPosition, 1.0f), put<float>(m + kMobyPosition + 4, how == 0 ? -12.0f : -18.0f), put<float>(m + kMobyPosition + 8, 0.0f);
+            if (how == 0) g_wall = -6, g_wall_to = 4;
+            g_log.clear();
+            const auto x = [&] { return get<float>(m + kMobyPosition); };
+            const auto y = [&] { return get<float>(m + kMobyPosition + 4); };
+            float wide = 0;
+            double seconds = 0;
+            int led = 0;
+            bool done = false;
+            for (; seconds < 40 && std::hypot(x(), y()) > 3.5f; seconds += 1.0 / disc.ticks_per_second) {
+                const int state = get<std::uint8_t>(m + kMobyState);
+                const bool follows = state == k.led && get<std::uint8_t>(m + kMobyBehavior) == k.led_behavior && !(k.kind == 2502 && get<std::int32_t>(data + 0x44C) == 0);
+                const float gx = follows ? get<float>(goal) : 0, gy = follows ? get<float>(goal + 4) : 0, far = std::hypot(gx - x(), gy - y()), step = std::min(far, 6.0f / (float)disc.ticks_per_second);
+                if (far > 0.01f) {
+                    const float nx = x() + step * (gx - x()) / far, ny = y() + step * (gy - y()) / far;
+                    if (!((y() - g_wall) * (ny - g_wall) <= 0 && x() < g_wall_to)) put<float>(m + kMobyPosition, nx), put<float>(m + kMobyPosition + 4, ny);
+                }
+                if (k.kind == 2466) put<float>(goal, 0.0f), put<float>(goal + 4, 0.0f), put<float>(goal + 8, 0.0f);
+                frame();
+                wide = std::max(wide, std::fabs(x()));
+                if (told("route: class " + std::to_string(k.kind) + " led") == 1 && told("let go") == 0) {
+                    ++led;
+                    CHECK(get<std::uint8_t>(m + kMobyState) == k.led && get<std::uint8_t>(m + kMobyBehavior) == k.led_behavior);
+                    if (k.kind == 2502) CHECK(get<std::int32_t>(data + 0x44C) >= 30 && get<std::int32_t>(data + 0x440) >= 30);
+                } else if (led > 0 && !done) {
+                    done = true;
+                    CHECK(get<std::uint8_t>(m + kMobyState) == k.after && (k.kind != 2502 || get<std::int32_t>(data + 0x44C) == 0));
+                }
+            }
+            CHECK(std::hypot(x(), y()) <= 3.5f && seconds < 15 && (led > 20) == (how != 2));
+            CHECK(how == 2 ? wide < 1.5f : wide > 4);
+            CHECK(told("led round to your side") == (how == 1));
+            g_wall = g_wall_to = 1e9f;
+            g_restart = was;
+        }
+        g_kind = 2466;
+        g_level = 1;
+        g_reach = "tested";
+        g_specials_on = true;
+        CHECK(load(&api, handle) == 0);
         g_hero_state = 0;
         // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both, and no hit that leaves it alive throws it.
         g_reach = "all";  // The Crawler is not one of the tested.

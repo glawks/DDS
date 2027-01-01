@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace dds {
@@ -17,12 +18,28 @@ namespace dds {
 struct Steer {
     int oclass;
     std::array<std::uint32_t, 2> goals;  // Places in its data it walks to, 0 for none.
+    int state = -1;                      // The state in which it walks there, -1 for its own,
+    int behavior = -1;                   // with this behavior.
+    int after = -1;                      // And the state it goes on in, -1 to stay.
+    int seq = -1;                        // The animation for it, where that state starts none of its own.
+    std::array<std::uint32_t, 3> holds{};  // s32s in its data: frames that must not run out meanwhile; 0 for none,
+    std::uint32_t ends = 0;              // and the one of them that is ended with it.
 };
+
+inline constexpr int kHeldFrames = 30;
 
 inline constexpr Steer kSteers[] = {
     // Swamp Beast (mutant_swamp_beast_update): its home, to which it walks with nobody in sight, and where it runs as it
     // chases. Its update sets the second to Ratchet's place after it has moved, so what is put there counts at its next.
     {2466, {0x200, 0x2E0}},
+    // Brute (ranged_enemy_update_l02): walks back to its place, as in the charge; then aims.
+    {2501, {0x340, 0}, 6, 2, 10},
+    // Chickenbot (chickenbot_state_machine_update): its alert walk about, at the pace and in the animation of its chase;
+    // then chases.
+    {2638, {0x2F0, 0}, 5, 2, 9},
+    // Crawler (UpdateTaboraChaseEnemyAI): circles him, from one point to the next. Its delay, its wandering, for which it
+    // does not attack, and its alarm.
+    {2502, {0x3F0, 0}, 7, 1, -1, 9, {0x440, 0x44C, 0x48C}, 0x44C},
 };
 
 inline const Steer* steer(int oclass) {
@@ -40,6 +57,14 @@ inline bool may_lead(int oclass, int state, int behavior) {
     switch (oclass) {
         case 2466:
             return behavior == 3 && state <= 2;
+        case 2501:
+            // On its feet and not hitting (14), coming by a path of its own (16 on) or hit.
+            return (behavior == 1 || behavior == 2) && state >= 1 && state <= 15 && state != 14;
+        case 2638:
+            return (behavior == 1 || behavior == 2) && state >= 1 && state <= 9;
+        case 2502:
+            // Not as it digs itself in or spits.
+            return (state == 6 && behavior < 2) || state == 7 || (state == 8 && behavior == 0);
         default:
             return false;
     }
@@ -149,5 +174,38 @@ private:
     bool m_wall = false;
     bool m_gave_up = false;
 };
+
+// ---- From the side ----
+
+inline constexpr float kSideOff = 8.0f;      // This far to his side,
+inline constexpr float kSideNear = 10.0f;    // for one between here
+inline constexpr float kSideFar = 24.0f;     // and here,
+inline constexpr float kSideKeep = 5.0f;     // that stays this far from him on the way, as one walks,
+inline constexpr float kSideThere = 2.5f;    // until it is this near that place,
+inline constexpr double kSideMost = 6.0;     // or for so long.
+inline constexpr double kSideAgain = 4.0;    // One at a time, and so long from one to the next.
+inline constexpr int kSideTier = 1;          // From this difficulty on: Harder.
+inline constexpr float kSides[] = {1.4f, 1.1f, 1.7f};  // So far off the line from him to it.
+
+// The square of the map to one side of Ratchet for an enemy to come from, -1 for none. `walks` is from his square;
+// `side` 1 or -1 is tried first.
+template <class Map, class Walks, class Point>
+int side_cell(const Map& map, const Walks& walks, const Point& him, const Point& self, float side) {
+    const float line = std::atan2(self.y - him.y, self.x - him.x);
+
+    for (const float first : {side, -side}) {
+        for (const float off : kSides) {
+            const float turn = line + first * off;
+            const int cell = map.cell_at(him.x + kSideOff * std::cos(turn), him.y + kSideOff * std::sin(turn));
+
+            // In his sight, more or less: no long way round from him.
+            if (cell >= 0 && map.open(cell) && walks.to(cell) <= 1.5f * kSideOff) {
+                return cell;
+            }
+        }
+    }
+
+    return -1;
+}
 
 }  // namespace dds

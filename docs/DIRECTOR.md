@@ -256,6 +256,28 @@ Of up to 32 it takes the one that is farthest for him, where a way on past it co
 avoids dead ends. `plan_flight` goes there in straight pieces, each checked against the collision as it is then. The log's
 "nav:" line has the map's squares and its slowest tick; "flee:" has the corners, and "no map" when it went without.
 
+### Smarter navigation
+
+All of this can be switched off in the settings, and none of it has been seen in the real game yet.
+
+- **The trail** (`src/trails.h`). As Ratchet walks, a point every 2 units, at most 2,048 in a level, each linked to those one can walk
+  straight to. Only in states in which he is on his own feet (`on_foot`, from OpenRAC's `hero_pose`) and with the
+  level's floor within 0.75 of his place. A jump is bridged if the floor between is clear and no longer than 12. The
+  point he was at longest ago goes first when it is full.
+- **Its file**, one for each disc and level in the mod's own folder: a version, a checksum, places and links. A link is
+  looked at just before it is used. Shut: not used on this visit, gone after three visits. Floor missing: no verdict.
+- **From behind**, from the tier Harder on: every second enemy of a wave comes from a point of the trail 15 to 28 units of walking
+  back, where it is behind the camera and can go straight at him. For the kinds below also round a corner, to 35.
+- **Led** (`src/routes.h`, `lead_enemies`). Swamp Beasts (2466), Brutes (2501), Chickenbots (2638) and Crawlers (2502)
+  that came in a wave. With a wall in the straight way, or no nearer for 2 s, the mod writes the next corner over the
+  place that the enemy's own code walks to. Brutes, Chickenbots and Crawlers are held in the state in which their code walks to a
+  place, and then put in the one in which they fight. Nothing of their position is written. Hits, bites, shots and the
+  specials' own moves go first. It stops when the way is clear, or after 4 s of getting nowhere.
+- **From the side**, from Harder on: one at a time, one that could come straight is led to a place 8 units to his side first.
+
+What only the game can show: whether the states and places read from the decompiled code are right in play, whether a
+led enemy looks right as it walks, and what the lines of collision cost in a real level. The log's "nav:" and "route:" lines are for that.
+
 Only kinds in `kChargers`, each after reading its code; others come without a move. `stance` says when each may start one
 and go on with it:
 
