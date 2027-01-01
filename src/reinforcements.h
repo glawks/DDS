@@ -57,9 +57,12 @@ inline constexpr Kin kKin[] = {
     {3415, Fit::ByNumbers, {0x250, 0x254, 0x28C}},                // Dobbo
     {3472, Fit::ByNumbers, {0x230, 0x234}},
     {3317, Fit::Unread, {}},                                      // Tribesman: many paths and links
+    {3318, Fit::Unread, {}},                                      // and the one that shoots: both freed below
+    {3616, Fit::Rooted, {}},                                      // Joba: a flying shot, no enemy
+    {3007, Fit::Unread, {}},                                      // Robot Guard: flies along its path
     {3335, Fit::ByNumbers, {0x260, 0x264, 0x2A4, 0x2AC}},         // Saur-Beast
     {4020, Fit::ByNumbers, {0x130, 0x13C, 0x378}},                // Mutant Squirrel
-    {4587, Fit::Bound, {}},                                       // Boldan: without its area it goes away
+    {4587, Fit::ByNumbers, {0x230, 0x238}},                       // Todano, Boldan: Chickenbot v2.0
     {4395, Fit::ByNumbers, {0x210, 0x218}},                       // Prison guard
     {4396, Fit::Unread, {}},                                      // Climbs its own wall
     {2952, Fit::ByNumbers, {0x444}},                              // Grulch: sees by distance
@@ -127,6 +130,7 @@ struct Freed {
     std::uint32_t chase = 0;             // s32: frames it goes on hunting unseen, 0 for none;
     std::uint32_t alarm = 0;             // and the u8 that is 3 for one that attacks at once.
     int runs = -1;                       // The animation it comes in, -1 for its own.
+    std::uint32_t bold = 0;              // s32: 1 for one that goes for him, 0 for one that stands and taunts.
 };
 
 inline constexpr int kChase = 3600;
@@ -159,6 +163,19 @@ inline constexpr Freed kFreed[] = {
     // (0x290, 0x294) how often it comes back, its bites and its way of coming.
     {2921, 0x330, {0x240, 0x25C, 0x260, 0x26C, 0x270, 0x278, 0x27C, 0x280, 0x2A0},
      {0x180, 0x188, 0x258, 0x290, 0x294}, {0x210, 0x230}, {0x244}, 0},
+    // Joba's Tribesmen (joba_tribesman.h, tribe_fighter.h): the areas they see him in, their paths, flyer and post;
+    // the route they walk and what they were told; how near he has to be without an area. Sent with those they stood
+    // with nobody in sight (0.24.0). The moby at 0x270 stays: what they carry is held by its number.
+    {3317, 0x590, {0x250, 0x254, 0x284, 0x288, 0x548, 0x54C, 0x558, 0x56C, 0x574, 0x57C, 0x580},
+     {0x264, 0x528, 0x560, 0x570, 0x578}, {0x110}, {0x258, 0x25C}, 0, 0, 0, 0, 15, 0x294},
+    {3318, 0x5C0, {0x250, 0x254, 0x284, 0x288, 0x548, 0x54C, 0x558, 0x56C, 0x57C, 0x5B8},
+     {0x264, 0x528, 0x560, 0x570}, {0x110}, {0x258, 0x25C}, 0, 0, 0, 0, 3, 0x294},
+    // Robot Guard (robot_guard.h): its areas, its way in, where on its path it goes; its turns in its group, and that
+    // it stays dead for good, as its original would then. Not its path (0x158): the game looks it up unasked.
+    {3007, 0x330, {0x150, 0x154, 0x164, 0x268, 0x26C}, {0x16C, 0x298, 0x2A0, 0x2A4}, {}, {}, 0, 0x2A8},
+    // Chickenbot v2.0 (hopping_enemy.h): its area, and the path it strolls in. Without one it deletes itself, but only
+    // as it is set up.
+    {4587, 0x360, {0x230, 0x238}, {}, {0x300, 0x310}, {}, 0, 0, 0, 0, 6},
 };
 
 inline const Freed* freed(int oclass) {
@@ -196,6 +213,14 @@ inline Wake wake(int oclass, int state, int behavior) {
         case 2921:
             // Waits to be launched, or on a path or route: set up anew.
             return {(state >= 1 && state <= 3) || (state >= 13 && state <= 15), 0, 0, true};
+        case 3317:
+            return {state != 0, 28, 2};  // Runs at him, whatever it sat or talked at.
+        case 3318:
+            return {state != 0, 23, 2};
+        case 3007:
+            return {state != 0, 15, 5, true};  // Loads and shoots; it may wait unseen.
+        case 4587:
+            return {state != 0, 9, 2};
         default:
             return {};
     }
@@ -205,6 +230,17 @@ inline Wake wake(int oclass, int state, int behavior) {
 // of a part of Tabora that was not loaded fought unseen (0.13.2). Only those set up anew as they come may.
 inline bool set_up(int oclass, int state, int behavior) {
     const Wake up = wake(oclass, state, behavior);
+
+    // On a beast or a flyer, whose place it takes each tick.
+    if ((oclass == 3317 || oclass == 3318) && (state <= 3 || (behavior >= 5 && behavior <= 7))) {
+        return false;
+    }
+
+    // Lies there to be looked at.
+    if (oclass == 4587 && behavior == 4) {
+        return false;
+    }
+
     return state != 0 || (up.now && up.state == 0);
 }
 
@@ -223,7 +259,12 @@ inline constexpr float kHunts = 30.0f;     // Starts from this near,
 inline constexpr float kHuntsTo = 40.0f;   // goes on up to here,
 inline constexpr float kHuntsUp = 10.0f;   // and no farther than this over or under him.
 
-inline Hunt hunt(int oclass, int state, int behavior, float far, float up) {
+// The longest that a Chickenbot v2.0 is thrown by a hit, in frames. Its code ends that only inside its area: outside, one
+// shot left it replaying the hit where it stood, until it was killed (0.24.0 on Todano).
+inline constexpr int kThrownMost = 45;
+
+// `frames`: how long it has been in its state.
+inline Hunt hunt(int oclass, int state, int behavior, float far, float up, int frames = 0) {
     const bool level = (up < 0.0f ? -up : up) <= kHuntsUp;
     const bool on = level && far <= kHuntsTo;
     const bool start = level && far <= kHunts;
@@ -239,6 +280,17 @@ inline Hunt hunt(int oclass, int state, int behavior, float far, float up) {
             }
 
             return on && state != 0 && behavior == 2 ? Hunt{-1, -1, 0x33A, 60} : Hunt{};
+        case 4587:
+            // The same, newer; and brought out of a hit, wherever he is.
+            if (behavior == 3) {
+                return state == 11 && frames >= kThrownMost ? Hunt{9, 2, 0x35A, 60} : Hunt{};
+            }
+
+            if (start && state != 0 && state < 11 && (behavior == 0 || behavior == 1)) {
+                return {9, 2, 0x35A, 60};
+            }
+
+            return on && state != 0 && behavior == 2 ? Hunt{-1, -1, 0x35A, 60} : Hunt{};
         case 3747:
         case 3748: {
             // The guards shoot in turns that go on by themselves; only their "fights" stops them when they
@@ -263,10 +315,27 @@ inline Hunt hunt(int oclass, int state, int behavior, float far, float up) {
 
             return {-1, 1, timer, 600, true};
         }
+        case 3007:
+            // With no clear line to him, or him within 8, it goes off along its path (behavior 6): sent to him it flew
+            // up and away to one 150 units off (0.24.0). So it always fights where it is; the mod brings it nearer.
+            if (state == 0 || state == 24 || behavior == 4) {
+                return {};
+            }
+
+            return behavior == 5 || behavior == 6 ? Hunt{state == 15 || state == 16 || state == 23 ? -1 : 15, 5, 0x260, 250}
+                                                  : Hunt{15, 5, 0x260, 250};
         default:
             return {};
     }
 }
+
+// A kind that does not move by itself off its path: the mod takes it over the floor to this near him.
+inline constexpr bool carried(int oclass) { return oclass == 3007; }
+inline constexpr float kCarriedTo = 9.0f;
+inline constexpr float kCarriedSpeed = 6.0f;  // In a second.
+
+// Kinds whose code does nothing while the part of the level that they belong to is not loaded, wherever they are.
+inline constexpr bool sleeps_elsewhere(int oclass) { return oclass == 3317 || oclass == 3318; }
 
 // A Protopet is blind without its area too, and nothing in its data says otherwise: at the end of each tick in
 // which it chases (12) it stops, and stands (6). What to do after such a tick.

@@ -196,7 +196,12 @@ which nothing is ever under, so without an area they never see the player (0.13.
 ignored him). `hunt` in the same file therefore tells every tick, while the player is within 30 units (40 once
 it fights) and 10 up or down, how to keep such a one at him: the Brute's "saw him lately" timer is kept up, a
 calm Chickenbot is started on its chase and its "lost him" timer kept up, and a guard is started on its round of
-shots with the behavior that does not stop for want of a target. They count as free, whatever their numbers. One that waits in water, a drop ship or on its way in
+shots with the behavior that does not stop for want of a target. They count as free, whatever their numbers. Since 0.25.0 also Joba's
+Tribesmen (3317, 3318: areas and paths out, and the mood in which they taunt set to the one in which they attack; only
+while the part of the level their code runs in is loaded), Todano's Robot Guards (3007: kept in their fight, since otherwise they leave along
+their path, and moved over checked floor by `carry`, since off it they do not move) and the Chickenbot v2.0 (4587: as the
+Chickenbot; its code ends a hit only inside its area, so `hunt` ends it after 45 frames). Not played yet.
+One that waits in water, a drop ship or on its way in
 is put in the state in which it fights; a Swamp Beast is set up anew by the game's own code, where it came.
 One sent that has no health left for 5 s but is still there is taken away by the mod, as a kill. A Swamp Beast with nobody in sight walks to its home, so its home is
 kept at the player. The Brute's and Chickenbot's part is from the OpenRAC Commando fork, seen working by its
@@ -292,7 +297,7 @@ and go on with it:
 |---|---|---|
 | Swamp Beast (2466) | walks | may bite |
 | Spitting Dune Crawler (2502) | circles him or runs in | may spit. It undoes changes of size, so the mod sets that each tick |
-| Chickenbot (2638) | chases | may strike. Not on Jamming array's small planet |
+| Chickenbot (2638) and v2.0 (4587) | chases | may strike. Not on Jamming array's small planet |
 | Brute (2501) | turns, aims, shoots, steps aside or loads | is kept running (state 6) so that it does not slide, and aims again after |
 
 From its start to its end no hit throws it out of the move (`brace`): the mod raises the share of health at which the

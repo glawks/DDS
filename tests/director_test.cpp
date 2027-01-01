@@ -440,7 +440,7 @@ int main() {
         for (const Freed& one : kFreed) for (int st = 0; st < 32; ++st) for (int be = 0; be < 9; ++be) for (float far : {5.0f, 35.0f, 60.0f}) {
             const Hunt next = hunt(one.oclass, st, be, far, 0);
             CHECK(next.timer + (next.word ? 4 : 2) <= one.bytes && (next.state < 0 || next.behavior >= 0));
-            if (st == 0 || (be > 2 && one.oclass != 2501)) CHECK(next.state == -1 && next.behavior == -1 && next.timer == 0);
+            if (st == 0 || (be > 2 && one.oclass != 2501 && one.oclass != 3007)) CHECK(next.state == -1 && next.behavior == -1 && next.timer == 0);
             // What it starts is left alone the tick after.
             if (next.state >= 0) CHECK(hunt(one.oclass, next.state, next.behavior, far, 0).state == -1);
         }
@@ -451,6 +451,22 @@ int main() {
         CHECK(hunt(3747, 1, 0, 10, 0).state == 21 && hunt(3747, 22, 2, 10, 0).behavior == 1 && hunt(3747, 22, 1, 50, 0).state == 9);
         CHECK(hunt(3748, 1, 0, 10, 0).state == 19 && hunt(3748, 21, 2, 10, 0).timer == 0x240 && hunt(3748, 21, 1, 50, 0).state == 13);
     }
+    // Joba's Tribesmen run at him at once, but not off a beast; a flying shot is never sent. A Robot Guard never goes off
+    // along its path, sees him for as long as it is there, and shoots on.
+    CHECK(wake(3317, 5, 0).state == 28 && wake(3317, 5, 0).behavior == 2 && wake(3318, 5, 0).state == 23 && set_up(3317, 4, 0) && !set_up(3317, 0, 0));
+    for (int be : {5, 6, 7}) CHECK(!set_up(3317, 33, be) && !set_up(3318, 33, be));
+    CHECK(!set_up(3317, 1, 0) && !may_be_sent(3616, true) && may_be_sent(3317, true) && !may_be_sent(3317, false));
+    CHECK(wake(3007, 2, 7).state == 15 && wake(3007, 2, 7).show && !wake(3007, 0, 0).now);
+    for (int st : {2, 3, 4, 5, 15, 16, 21, 23}) for (int be : {0, 5, 6, 7, 8, 9, 10}) for (float far : {5.0f, 60.0f}) {
+        const Hunt next = hunt(3007, st, be, far, 20);
+        CHECK(next.behavior == 5 && next.frames == 250 && (next.state == 15 || (next.state == -1 && st >= 15 && st != 21 && (be == 5 || be == 6))));
+    }
+    CHECK(hunt(3007, 24, 4, 5, 0).behavior == -1);
+    // A Chickenbot v2.0 is let go of its area, and brought out of a hit that its own code never ends out there.
+    CHECK(may_be_sent(4587, false) && freed(4587) != nullptr && wake(4587, 1, 0).state == 9 && !wake(4587, 0, 0).now && !set_up(4587, 13, 4));
+    CHECK(hunt(4587, 11, 3, 5, 0, kThrownMost - 1).state == -1 && hunt(4587, 11, 3, 60, 0, kThrownMost).state == 9);
+    CHECK(hunt(4587, 12, 3, 5, 0, 500).state == -1 && hunt(4587, 1, 0, 10, 0).state == 9 && hunt(4587, 9, 2, 35, 0).timer == 0x35A);
+    CHECK(stance(4587, 9, 2).starts && !stance(4587, 11, 3).goes);
     // A Protopet, blind: stood up it is set after him, goes on, bites when its own code meant to, and turns from a wall.
     CHECK(pet(6, 0, 0, 0, 10, 0).state == 12 && pet(6, 0, 0, 0, 10, 0).anew && pet(6, 0, 0, 0, 35, 0).state == -1);
     CHECK(pet(6, 12, 0, 0, 35, 0).state == 12 && !pet(6, 12, 0, 0, 35, 0).anew && pet(6, 12, 0, kPetWaits + 1, 2, 0).anew);

@@ -224,6 +224,7 @@ inline constexpr NoCopy kNoCopy[] = {
     {kAnyLevel, 3748},
     {14, 2484},         // Aranos's prison
     {18, 4440},         // Damosel
+    {11, 3616},         // Joba: a flying shot, no enemy
     {19, 2921},         // Grelbin's Protopets
     {19, 3809},         // Grelbin's Receiver Bots
     {20, 3260},         // Yeedil's Hover Tank

@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.24.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.25.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
@@ -80,16 +80,16 @@ after an easy wave, up to a minute after a bad one.
 
 A wave also waits while you are nearly dead, and none comes in an arena
 challenge, on ship levels or while you play as Clank. The enemies are copies made as the level loads,
-held out of the game until they are needed: up to two of each enemy and 48 in a level, and new ones
-at each load or respawn. Kinds that are let go of their ground (below) come from anywhere in the level, others
+held out of the game until they are needed: 48 in a level, two of each enemy or up to eight where few
+kinds can be copied. New ones are made at each load or respawn, not in between. Kinds that are let go of their ground (below) come from anywhere in the level, others
 only if their own ground is within 80 units of you. They appear 9 to 18 units
 from you, over open floor and behind the camera where there is room.
 
 Many enemies can only see and fight inside their own part of the level. Swamp Beasts, the Thugs-4-Less
-Brutes, the Megacorp Chickenbots, Tabora's Crawlers and the Protopets are let go of theirs when they come, and the mod keeps
+Brutes, the Megacorp Chickenbots, Tabora's Crawlers, the Protopets, Joba's Tribesmen and Todano's Chickenbots and Robot Guards are let go of theirs when they come, and the mod keeps
 them after you while you are within 40 units (the Protopets since 0.22.0). The others come only while you are
 within 30 units of where the level put them, and come no farther than that from it themselves. A few kinds
-whose code is not understood yet never come, unless **Which enemies** is All possible; Tabora,
+whose code is not understood yet never come, unless **Which enemies** is All possible; Tabora, Joba,
 Boldan, Snivelak and Grelbin need that for most of theirs. Siberius has none. This list, in
 `src/reinforcements.h`, is from reading the game's code and still has to be checked in play: a kind that
 turns up four times without ever joining the fight is not sent again until you start the game anew.

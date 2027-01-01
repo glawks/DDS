@@ -213,6 +213,7 @@ inline constexpr Charger kChargers[] = {
     {2501, {0, 0}, 6, 10, 0.0f},           // Brute: as it walks back to its place; then aims.
     {2502, {0x460, 0x464}, -1, -1, 1.7f},  // Spitting Dune Crawler
     {2638, {0, 0}, -1, -1, 0.0f},          // Chickenbot
+    {4587, {0, 0}, -1, -1, 0.0f},          // and v2.0
 };
 
 inline const Charger* charger(int oclass) {
@@ -245,6 +246,7 @@ inline Stance stance(int oclass, int state, int behavior) {
             // Circles him or runs in; also as it spits and wanders. It runs in for a moment only.
             return {state == 7 || (state == 8 && behavior == 0), state >= 6 && state <= 8};
         case 2638:
+        case 4587:
             return {behavior == 2 && state == 9, behavior == 2 && state >= 8 && state <= 10};  // Chases; hits.
         default:
             return {};

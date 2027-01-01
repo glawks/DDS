@@ -2,6 +2,24 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.25.0
+
+From a log and play of 0.24.0 on Tabora, Joba and Todano. The causes are from the log and the decompiled code; the fixes are tested against a
+pretend game only.
+
+- **Todano's Chickenbots v2.0 no longer hang in a hit.** Their code ends a hit only inside their own area. Sent to you, one shot left
+  them where they stood, playing the hit and its sound over and over. They are now let go of their area, come at you, and are brought out
+  of a hit after three quarters of a second. As specials they have the charge and the dash.
+- **Joba's Tribesmen come at you.** They saw you only from their own ground, and were told to taunt, so they stood there. They are
+  let go of their ground and go for you. Those riding a beast or flyer are not taken.
+- **Todano's Robot Guards stay and fight.** With no clear line to you, or you close, they went off along their own path, 150 units away and up
+  into the sky. They now keep shooting from where they are and come over the ground to about 9 units from you. Their own code does not walk, so the mod moves
+  them; how that looks nobody has seen yet.
+- **More enemies for waves where few kinds can be copied.** Todano held 17, which two or three waves used up. Those that can be copied are now
+  copied up to eight times instead of two, until 48 are held. When they are all used the menu says so, in place of "This level has no enemies".
+- A flying shot on Joba (3616) is no longer taken for an enemy; 22 of the places for waves went to it.
+- Seen in the real game with 0.24.0: waves above ground on Tabora.
+
 ## 0.24.0
 
 From a log of 0.22.0 on Tabora. The cause is from that log, OpenRAC's source and the decompiled code; the fix is tested against a

@@ -51,6 +51,7 @@ constexpr float kLoneDistance = 15.0f;
 // The enemies held back for the waves: at most this many in a level, and of each enemy.
 constexpr int kReservesMost = 48;
 constexpr int kReservesEach = 2;
+constexpr int kReservesEachMost = 8;  // Where few can be copied.
 constexpr int kReservesFirst = 16;  // Made before the extra enemies.
 
 // The most enemies watched for who is in a fight.
@@ -154,7 +155,8 @@ struct Reserve {
     };
 
     std::vector<Piece> pieces;  // Itself first.
-    Place home;                 // Its original's place.
+    Place home;                 // Its original's place,
+    std::uint32_t original = 0;  // and that one.
     Place at;                   // Its own.
     const Freed* freed = nullptr;  // How it is let go of its ground, if it can be.
     bool bound = false;         // It keeps to its own ground,
@@ -187,6 +189,9 @@ struct Sent {
     bool side = false;       // It goes round to his side,
     bool sided = false;      // or has.
     int waited = 0;          // Frames a Protopet has stood next to him.
+    int carry = 0;           // Ticks left of the way it is carried,
+    float turn = 0.0f;       // this way,
+    float rise = 0.0f;       // as steep as this.
 };
 
 // An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
@@ -998,7 +1003,8 @@ bool still_there(std::uint32_t moby, int oclass) {
 // attacker, which is its member nearest to Ratchet, could be one that never moves.
 constexpr float kParked = 2000.0f;
 // Times a level's load looks for ground to copy an enemy on that has none under it.
-constexpr int kBorrowTries = 200;
+constexpr int kBorrowTries = 400;
+constexpr std::size_t kBorrowEach = 8;  // And for one enemy.
 constexpr float kPutThere = 20.0f;
 
 // Adds an enemy to those watched, in the place of one that is gone when there is no more room.
@@ -1295,6 +1301,10 @@ void free_it(const Reserve& reserve, const Place& to) {
 
     if (how.alarm != 0) {
         write<std::uint8_t>(data + how.alarm, static_cast<std::uint8_t>(kAlarm));
+    }
+
+    if (how.bold != 0) {
+        write<std::int32_t>(data + how.bold, 1);
     }
 
     for (const std::uint32_t off : how.homes) {
@@ -1651,6 +1661,7 @@ void keep_reserves(const std::vector<Copy>& copies) {
 
         Reserve reserve;
         reserve.home = copy.home;
+        reserve.original = copy.original;
         reserve.at = place_of(moby_at(copy.slot));
 
         for (const int part : slots) {
@@ -1988,8 +1999,8 @@ void set_enemy_count(int level) {
     std::vector<bool> holds;
     int refused = 0;
     std::vector<Place> grounds;  // Where there may be ground, when an original has none under it: where he is,
-    std::size_t ground = 0;      // and his part's enemies. The one in use,
-    int borrowed = 0;            // and the copies made there.
+    std::size_t ground = 0;      // and his part's enemies. The one that worked last,
+    int borrowed = 0;            // and the copies made so.
     int tries = kBorrowTries;
     int unheld = 0;
     int asleep = 0;
@@ -2035,12 +2046,14 @@ void set_enemy_count(int level) {
 
         slots.insert(slots.begin(), enemy.slot);
 
-        // One that worked is kept, the others are not tried again.
-        for (; ground < grounds.size() && tries > 0; ++ground) {
-            const Borrowed there(slots, grounds[ground]);
+        // From the one that worked last. A few each: some kinds OpenRAC copies nowhere.
+        for (std::size_t i = 0; i < std::min(grounds.size(), kBorrowEach) && tries > 0; ++i) {
+            const std::size_t which = (ground + i) % grounds.size();
+            const Borrowed there(slots, grounds[which]);
             const int copy = api.moby_copy(handle, enemy.slot, index);
 
             if (copy >= 0) {
+                ground = which;
                 ++borrowed;
                 return copy;
             }
@@ -2147,6 +2160,30 @@ void set_enemy_count(int level) {
 
     if (values.fewer_enemies <= 0.0) {
         make_reserves(kReservesMost);
+
+        // Few kinds can be copied in some levels: on Todano 17 were held, and after two waves nobody was left (0.24.0).
+        // Those that worked are copied again until there are as many as elsewhere.
+        for (int each = kReservesEach; each < kReservesEachMost; ++each) {
+            for (std::size_t i = 0; i < holds.size() && pool_has_room()
+                                    && copies.size() < static_cast<std::size_t>(kReservesMost);
+                 ++i) {
+                if (!holds[i] || kept[i] == 0 || kept[i] > each) {
+                    continue;
+                }
+
+                int copy = api.moby_copy(handle, enemies[i].slot, got[i]);
+
+                if (copy < 0) {
+                    copy = copy_elsewhere(enemies[i], got[i]);
+                }
+
+                if (copy >= 0) {
+                    copies.push_back({copy, moby_at(enemies[i].slot), enemies[i].home});
+                    ++got[i];
+                    ++kept[i];
+                }
+            }
+        }
     }
 
     // Every copy, and what was copied with it.
@@ -2748,6 +2785,21 @@ void drop_for(std::uint32_t enemy) {
     state().mod->info(text);
 }
 
+// Whether the code of this kind does nothing just now: an original still there tells, the game marks them.
+bool sleeps_now(int oclass) {
+    if (!sleeps_elsewhere(oclass)) {
+        return false;
+    }
+
+    for (const Reserve& reserve : state().reserves) {
+        if (reserve.pieces[0].oclass == oclass && still_there(reserve.original, oclass)) {
+            return (read<std::uint16_t>(reserve.original + kMobyFlags) & kFlagOtherPart) != 0;
+        }
+    }
+
+    return false;
+}
+
 // Whether this one belongs near enough to Ratchet to be sent to him by itself.
 bool in_reach(const Reserve& reserve, const Place& hero) {
     return std::fabs(reserve.home.z - hero.z) <= (reserve.bound ? kBoundLevel : kRoamsLevel)
@@ -2772,6 +2824,10 @@ int nearest_reserve(const Place& hero) {
     for (std::size_t i = 0; i < state().reserves.size(); ++i) {
         const Reserve& reserve = state().reserves[i];
         float away = flat_distance(reserve.home, hero);
+
+        if (sleeps_now(reserve.pieces[0].oclass)) {
+            continue;
+        }
 
         if (!may_come(reserve, hero)) {
             if (!state().asked_wave) {
@@ -4173,6 +4229,40 @@ void hunt_pet(Sent& sent, std::uint32_t data, float far, float up) {
     sent.waited = waits ? sent.waited + 1 : 0;
 }
 
+// Takes one that does not move by itself nearer to him: over the floor, to a wall or an edge, and round it as far as a
+// turn of 50 degrees does.
+void carry(Sent& sent, const Place& here, const Place& hero, float away) {
+    const float step = kCarriedSpeed / static_cast<float>(state().disc->ticks_per_second);
+
+    if (sent.carry <= 0) {
+        // Not each tick, also when there is no way.
+        sent.carry = ticks(0.3);
+        sent.turn = -100.0f;
+
+        if (away > kCarriedTo) {
+            std::array<float, kRunMost + 1> floors{};
+            const float to_him = std::atan2(hero.y - here.y, hero.x - here.x);
+            look_for_run(here, 4.0f);
+
+            for (const float aside : {0.0f, 0.87f, -0.87f}) {
+                if (run_way(here, to_him + aside, 2, floors) == 2) {
+                    sent.turn = to_him + aside;
+                    sent.rise = 0.5f * (floors[2] - floors[0]);
+                    break;
+                }
+            }
+        }
+    }
+
+    --sent.carry;
+
+    if (sent.turn > -99.0f) {
+        put_place(sent.moby + kMobyPosition, {here.x + step * std::cos(sent.turn), here.y + step * std::sin(sent.turn),
+                                              here.z + step * sent.rise});
+        settle(sent.moby);
+    }
+}
+
 // Every tick: those let go of their ground that see nobody without it are kept at Ratchet (hunt).
 void hunt_sent(const Place& hero) {
     if (state().dead || hero_health() <= 0) {
@@ -4199,9 +4289,13 @@ void hunt_sent(const Place& hero) {
             continue;
         }
 
+        if (carried(sent.oclass)) {
+            carry(sent, now, hero, flat_distance(now, hero));
+        }
+
         const Hunt next = hunt(sent.oclass, read<std::uint8_t>(sent.moby + kMobyState),
                                read<std::uint8_t>(sent.moby + kMobyBehavior), flat_distance(now, hero),
-                               now.z - hero.z);
+                               now.z - hero.z, read<std::uint16_t>(sent.moby + kMobyStateTime));
 
         if (next.state >= 0) {
             start_state(sent.moby, next.state, next.behavior);
@@ -4808,6 +4902,8 @@ void choose(std::uint32_t choice) {
 void ask_wave() {
     const char* never = !state().waves                 ? "Waves are off in the mod's settings."
                         : in_space()                   ? "No waves in ship levels."
+                        : state().reserves.empty() && !state().sent.empty()
+                            ? "All held back for waves have come. New ones after a respawn or the next level."
                         : state().reserves.empty()     ? "This level has no enemies that can come in a wave."
                                                        : nullptr;
 
@@ -4951,4 +5047,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.24.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.25.0", dds::load)

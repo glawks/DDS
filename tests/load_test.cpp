@@ -198,7 +198,7 @@ std::uint32_t moby_address(int slot);
 int g_lines, g_settled;
 // Laid out as the game's: an original's data is large, a copy's as large, in the port's room, and a
 // spawned moby has 0x80 bytes, slot after slot. An enemy's home and its gun are far into its data.
-constexpr std::uint32_t kDataBytes = 0x500u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
+constexpr std::uint32_t kDataBytes = 0x600u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
 std::uint32_t original_data(int slot) { return 0x720000u + (std::uint32_t)slot * kDataBytes; }
 std::uint32_t copy_data(int copy) { return kPortRoom + 0x1000u + (std::uint32_t)(copy - 100) * kDataBytes; }
 std::uint32_t part_data(int slot) { return 0x690000u + (std::uint32_t)slot * 0x80u; }
@@ -373,7 +373,7 @@ void lay_game() {
         put<std::uint32_t>(moby_address(i) + kMobyPvars, original_data(i));
         put<std::uint16_t>(moby_address(i) + kMobyFlags, g_bare ? 0x54B0 : 0x5430);
         put<std::uint32_t>(moby_address(i) + kMobyCollision, 0x1234u);
-        if (g_kind != 2466) put<std::uint8_t>(moby_address(i) + kMobyState, g_unset ? 0 : 1);
+        if (g_kind != 2466) put<std::uint8_t>(moby_address(i) + kMobyState, g_unset ? 0 : g_kind == 3317 || g_kind == 3318 ? 5 : 1);  // 1 to 3: on a beast.
         put<std::uint32_t>(moby_address(i) + kMobyLayers, 0x6F0000u);  // Lent by the game.
         // In the middle of a blend from kept pose 3.
         put<std::uint8_t>(moby_address(i) + kMobySeq, kSeqKept), put<std::uint8_t>(moby_address(i) + kMobyFrame, 3);
@@ -733,14 +733,14 @@ int main(int argc, char** argv) {
         const auto told = [] (const std::string& what) { int n = 0; for (std::size_t at = 0; (at = g_log.find(what, at)) != std::string::npos; ++at) ++n; return n; };
         const auto play = [&] (double seconds) { for (int i = 0; i < seconds * disc.ticks_per_second; ++i) frame(); };
         start(0);
-        CHECK(g_copies == 16 && out().empty());  // Two each of the eight that may.
+        CHECK(g_copies == 48 && out().empty());  // Six each of the eight that may: few, so more than two.
         // One that can't be held is gone, not an extra; nor is there a copy of a sleeper.
         g_shared = 102;
         start(0);
-        CHECK(g_copies == 16 && out() == std::vector<int>{102} && g_killed.size() == 1 && g_killed[0] == 102);
+        CHECK(g_copies == 48 && out() == std::vector<int>{102} && g_killed.size() == 1 && g_killed[0] == 102);
         g_shared = -1;
         start(10000);
-        CHECK(g_copies == 28);  // Those held back come on top of the extras,
+        CHECK(g_copies == 60);  // Those held back come on top of the extras,
         g_most_pool = 160 + 20;
         start(10000);
         CHECK(g_copies == 21 && out().size() == 5 && g_log.find("copies: 0 for the waves refused by OpenRAC; 159") != std::string::npos);  // and first, in a full level.
@@ -865,7 +865,7 @@ int main(int argc, char** argv) {
         put<float>(kHeroAt + kMobyPosition, -15.0f);
         g_log.clear();
         play(120);
-        CHECK(out().empty() && told("16 of them keep to their ground; the nearest belongs 35 away") == 1);
+        CHECK(out().empty() && told("48 of them keep to their ground; the nearest belongs 35 away") == 1);
         put<float>(kHeroAt + kMobyPosition, 10.0f);
         play(5);
         const int came = (int)out().size();
@@ -887,7 +887,7 @@ int main(int argc, char** argv) {
         CHECK(g_copies == 0);
         g_restart = restart;  // The game started again: it gets another chance.
         start(0);
-        CHECK(g_copies == 16);
+        CHECK(g_copies == 48);
         // One that is hit is in the fight.
         g_log.clear();
         for (int i = 0; i < 130 && out().empty(); ++i) play(1);
@@ -899,7 +899,7 @@ int main(int argc, char** argv) {
         // him are proof that their kind roams.
         g_tie = 0x214;
         start(0);
-        CHECK(told("held: 16 of class 2633, kept to their ground by the number at 0x214\n") >= 1);
+        CHECK(told("held: 48 of class 2633, kept to their ground by the number at 0x214\n") >= 1);
         put<float>(kHeroAt + kMobyPosition, -100.0f);
         g_log.clear();
         g_asked = 1;
@@ -918,7 +918,7 @@ int main(int argc, char** argv) {
         g_kind = 2466;
         put<std::uint32_t>(kEnemyInfo + kClassCollision, 0x4321u);
         start(0);
-        CHECK(told("held: 16 of class 2466, kept to their ground by the number at 0x30C, and let go of it") >= 1);
+        CHECK(told("held: 48 of class 2466, kept to their ground by the number at 0x30C, and let go of it") >= 1);
         for (int s : g_copy_slots) if (s < 500) {
             const auto m = moby_address(s), d = copy_data(s);
             put<std::uint8_t>(m + kMobyState, s % 2 ? 1 : 2);
@@ -977,6 +977,62 @@ int main(int argc, char** argv) {
             CHECK(doing(1, 0, 5, x, 0) == 9260 && doing(10, 2, 5, x, 0) == 10260 && (get<std::uint8_t>(m + kMobyStateBits) & kStateStarted) != 0);
             CHECK(doing(11, 3, 5, x, 0) == 11300 && doing(1, 0, 0, x, 0) == 1000);
             CHECK(doing(1, 0, 5, x + 60, 0) == 1000 && doing(1, 0, 5, x, 20) == 1000);
+        }
+        // Those let go of their ground since 0.24.0, each held as its level has it: Joba's Tribesmen at their talk, Todano's
+        // Robot Guards on the way along their path, and its Chickenbots v2.0.
+        {
+            const std::string all = std::exchange(g_reach, "all");
+            CHECK(load(&api, handle) == 0);
+            for (const auto& [kind, level] : {std::pair{3317, 11}, std::pair{3318, 11}, std::pair{3007, 12}, std::pair{4587, 12}}) {
+                g_kind = kind;
+                g_level = level;
+                start(0);
+                for (int s : g_copy_slots) if (s < 500) {
+                    const auto m = moby_address(s), d = copy_data(s);
+                    put<std::uint32_t>(d, d + 0x20), put<float>(d + 0x20 + kBlockHealth, 5.0f);
+                    put<std::uint8_t>(m + kMobyState, kind == 3007 ? 21 : 5), put<std::uint8_t>(m + kMobyBehavior, kind == 3007 ? 6 : 0);
+                    for (std::uint32_t at : {0x150u, 0x230u, 0x238u, 0x250u, 0x254u, 0x54Cu}) put<std::int32_t>(d + at, 3);
+                }
+                g_asked = 1;
+                g_tick(g_tick_user, 0);
+                play(2);
+                int s = -1;
+                for (int o : out()) if (get<std::uint16_t>(moby_address(o) + kMobyClass) == kind) s = o;
+                CHECK(s >= 0);
+                const auto m = moby_address(s), d = copy_data(s);
+                const auto st = [&] { return (int)get<std::uint8_t>(m + kMobyState); };
+                const auto be = [&] { return (int)get<std::uint8_t>(m + kMobyBehavior); };
+                for (int o : out()) if (o != s) put<std::uint8_t>(moby_address(o) + kMobyState, 0xFD);
+                put<std::uint16_t>(m + kMobyFlags, get<std::uint16_t>(m + kMobyFlags) | kFlagHasBlocks);
+                const float hx = get<float>(kHeroAt + kMobyPosition), hy = get<float>(kHeroAt + kMobyPosition + 4);
+                const auto away = [&] { return std::hypot(get<float>(m + kMobyPosition) - hx, get<float>(m + kMobyPosition + 4) - hy); };
+                if (kind == 3317 || kind == 3318) {
+                    CHECK(st() == (kind == 3317 ? 28 : 23) && be() == 2 && get<std::int32_t>(d + 0x294) == 1 && get<float>(d + 0x258) >= 30);
+                    for (std::uint32_t at : {0x250u, 0x254u, 0x54Cu}) CHECK(get<std::int32_t>(d + at) == -1);
+                } else if (kind == 3007) {
+                    CHECK(be() == 5 && get<std::int32_t>(d + 0x150) == -1);
+                    put<float>(m + kMobyPosition, hx + 20), put<float>(m + kMobyPosition + 4, hy), put<float>(m + kMobyPosition + 8, 0.0f);
+                    for (int i = 0; i < 6 * disc.ticks_per_second; ++i) {
+                        if (i % 50 == 0) put<std::uint8_t>(m + kMobyState, 21), put<std::uint8_t>(m + kMobyBehavior, 6);  // Wants to go off.
+                        frame();
+                        CHECK(be() == 5 && st() == 15);
+                    }
+                    CHECK(away() > kCarriedTo - 2.0f && away() < kCarriedTo + 0.5f);
+                } else {
+                    CHECK(st() == 9 && be() == 2 && get<std::int32_t>(d + 0x230) == -1 && get<std::int32_t>(d + 0x238) == -1);
+                    // Thrown by a hit: its own code never ends that outside its area.
+                    put<std::uint8_t>(m + kMobyState, 11), put<std::uint8_t>(m + kMobyBehavior, 3);
+                    int thrown = 0;
+                    for (int i = 0; i < 200 && be() == 3; ++i, ++thrown) put<std::uint16_t>(m + kMobyStateTime, (std::uint16_t)i), frame();
+                    CHECK(thrown >= kThrownMost && thrown <= kThrownMost + 2 && st() == 9 && be() == 2);
+                    // Killed by it, it is left to die.
+                    put<float>(d + 0x20 + kBlockHealth, 0.0f), put<std::uint8_t>(m + kMobyState, 11), put<std::uint8_t>(m + kMobyBehavior, 3), put<std::uint16_t>(m + kMobyStateTime, 90);
+                    frame();
+                    CHECK(st() == 11 && be() == 3);
+                }
+            }
+            g_reach = all;
+            CHECK(load(&api, handle) == 0);
         }
         // Crawlers and Protopets belong far off: a wave comes by itself all the same. And a Protopet off its ground is
         // not ended by its own code, nor blind: it comes, bites, and turns from a wall.
