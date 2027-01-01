@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <string>
@@ -345,6 +347,9 @@ int host_kill(openrac_mod*, int slot) { CHECK(slot != 8); if (g_world && slot >=
 // What he does, in the game's own numbers; -1 for a port that does not say.
 int g_hero_state = 0;
 int host_pose(openrac_pose* p) { CHECK(p->size == sizeof *p); if (g_hero_state < 0) return OPENRAC_HOOK_UNKNOWN; p->state = g_hero_state; return OPENRAC_HOOK_OK; }
+// The mod's own folder; empty for a port without one.
+std::string g_folder;
+const char* host_folder(openrac_mod*) { return g_folder.empty() ? nullptr : g_folder.c_str(); }
 int host_pool(openrac_mod*, openrac_moby_pool* p) { p->free = g_pool_free; return OPENRAC_HOOK_OK; }
 int host_raise(openrac_mod*, int n) { return n; }
 
@@ -490,6 +495,7 @@ int main(int argc, char** argv) {
     api.moby_hit = host_hit;
     api.moby_slot_of = host_slot_of;
     api.hero_pose = host_pose;
+    api.data_dir = host_folder;
     auto* handle = (openrac_mod*)&info;
 
     api.version = "jp";
@@ -1255,6 +1261,63 @@ int main(int argc, char** argv) {
             g_restart = was;
         }
         g_navigation = true;
+        // Kept in the mod's folder between visits: as he pauses, and as another level loads; spoilt or shut, it does no harm.
+        {
+            namespace fs = std::filesystem;
+            const fs::path folder = fs::temp_directory_path() / ("dds-trail-" + std::string(disc.version));
+            fs::remove_all(folder);
+            fs::create_directories(folder);
+            g_folder = folder.u8string();
+            const fs::path file = folder / ("trail-" + std::string(disc.version) + "-1.bin");
+            g_hero_state = 2;
+            start(-10000);
+            frame();
+            CHECK(!fs::exists(file) && told("from the last visit") == 0);
+            g_log.clear();
+            walk_by(30, 0);
+            g_phase = OPENRAC_PLAY_MENU;
+            frame();
+            CHECK(fs::exists(file) && std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 1);
+            const auto size = fs::file_size(file);
+            const auto when = fs::last_write_time(file);
+            g_phase = OPENRAC_PLAY_PLAYING;
+            frame();
+            g_phase = OPENRAC_PLAY_MENU;
+            frame();
+            CHECK(fs::last_write_time(file) == when);  // Nothing new, nothing written.
+            start(-10000);  // The game started again.
+            CHECK(told("nav: trail of level 1 from the last visit: 15 points, 14 links") == 1);
+            g_level = 8;
+            hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0);
+            walk_by(10, 0);
+            g_level = 1;
+            hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0);
+            frame();
+            CHECK(fs::exists(folder / ("trail-" + std::string(disc.version) + "-8.bin")) && told("nav: trail of level 1 from the last visit") == 2);
+            fs::resize_file(file, size - 3);
+            start(-10000);
+            CHECK(told("is no good, and begins anew") == 1 && told("nav: trail of level 1 from the last visit") == 2);
+            walk_by(30, 0);
+            g_navigation = false;  // Off: neither read nor written.
+            g_phase = OPENRAC_PLAY_MENU;
+            fs::remove_all(folder);
+            fs::create_directories(folder);
+            start(-10000);
+            walk_by(30, 0);
+            g_phase = OPENRAC_PLAY_MENU;
+            frame();
+            CHECK(fs::is_empty(folder));
+            g_navigation = true;
+            fs::remove_all(folder);  // No such folder any more: said once, and the game goes on.
+            g_log.clear();
+            start(-10000);
+            walk_by(30, 0);
+            g_phase = OPENRAC_PLAY_MENU;
+            frame();
+            CHECK(told("can't be kept") == 1);
+            g_phase = OPENRAC_PLAY_PLAYING;
+            g_folder.clear();
+        }
         // From behind: every other one, along his trail, on Harder and up alone; not through a wall, nor with the navigation off.
         const char* const kBehind = "(behind you, on your trail)";
         for (int how = 0; how < 5; ++how) {

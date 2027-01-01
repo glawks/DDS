@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -283,6 +285,8 @@ struct State {
     int trail_ticks = 0;           // ticks until the log has it again,
     int trail_told = 0;            // and how many points it had then.
     double trail_worst = 0.0;      // Milliseconds of its slowest tick.
+    bool trail_read = false;       // Its file was looked for.
+    bool trail_warned = false;     // That it can't be kept is told.
     TrailWalks trail_walks;
     int trail_try = 0;             // Of kBackTries, for the enemy to come next.
     int back_ticks = 0;            // Left of the warning,
@@ -1679,6 +1683,84 @@ void tell_trail() {
     s.trail_ticks = ticks(kTrailSeconds);
 }
 
+// The file of this level's trail, in the mod's own folder; empty without one.
+std::filesystem::path trail_file() {
+    const std::string folder = state().mod->data_dir();
+    return folder.empty() ? std::filesystem::path{}
+                          : std::filesystem::u8path(folder)
+                                / ("trail-" + std::string(state().disc->version) + "-" + std::to_string(state().trail_level) + ".bin");
+}
+
+int disc_number() { return static_cast<int>(state().disc - std::begin(kDiscs)); }
+
+// Keeps the trail for the next visit, if it changed: as play stops, and as another level loads. Nothing that goes
+// wrong here matters to the game.
+void keep_trail() {
+    auto& s = state();
+
+    if (!s.trail_read || !s.trails.changed() || s.trails.points() < 2) {
+        return;
+    }
+
+    const auto file = trail_file();
+
+    if (file.empty()) {
+        return;
+    }
+
+    s.trails.kept();  // Not again at once if it fails.
+    auto part = file;
+    part += ".new";
+    const auto bytes = s.trails.encode(disc_number(), s.trail_level);
+    bool good = false;
+
+    {
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        good = !out.fail();
+    }
+
+    std::error_code wrong;
+
+    if (good) {
+        std::filesystem::rename(part, file, wrong);
+    }
+
+    if ((!good || wrong) && !s.trail_warned) {
+        s.trail_warned = true;
+        s.mod->warn("nav: the trail can't be kept in the mod's folder: it lasts until the game closes");
+    }
+}
+
+// The trail of this level from the last visit, if there is one.
+void read_trail() {
+    auto& s = state();
+    s.trail_read = true;
+    const auto file = trail_file();
+    std::error_code wrong;
+
+    if (file.empty() || !std::filesystem::is_regular_file(file, wrong)) {
+        return;
+    }
+
+    std::vector<std::uint8_t> bytes(Trails::kHead + Trails::kEach * kTrailMost + 1);  // One more than any good one.
+    std::ifstream in(file, std::ios::binary);
+    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    const auto got = static_cast<std::size_t>(std::max<std::streamsize>(0, in.gcount()));
+
+    if (!s.trails.decode(bytes.data(), got, disc_number(), s.trail_level)) {
+        s.mod->warn("nav: the trail kept of level " + std::to_string(s.trail_level) + " is no good, and begins anew");
+        return;
+    }
+
+    s.trail_told = s.trails.points();
+    s.mod->info(
+        "nav: trail of level " + std::to_string(s.trail_level) + " from the last visit: " + std::to_string(s.trails.points())
+        + " points, " + std::to_string(s.trails.links()) + " links"
+    );
+}
+
 // A level loads, or he starts again in the same one: that keeps its trail.
 void begin_trail(int level) {
     auto& s = state();
@@ -1687,8 +1769,11 @@ void begin_trail(int level) {
         tell_trail();
     }
 
+    keep_trail();
+
     if (level != s.trail_level) {
         s.trails.clear();
+        s.trail_read = false;
         s.trail_level = level;
         s.trail_told = 0;
         s.trail_worst = 0.0;
@@ -2681,6 +2766,19 @@ void bring(int which, const Place& spot, const Place& hero, bool near, const cha
     state().mod->info(text);
 }
 
+// Whether the way between two linked points of the trail is not shut now, where look_for_run looked. The trail is told.
+bool check_way(int a, int b) {
+    auto& trails = state().trails;
+    const Stretch is = stretch(trails.point(a).at, trails.point(b).at);
+
+    if (is == Stretch::NoFloor) {
+        return true;  // Not loaded, or out of what was looked at: that says nothing.
+    }
+
+    trails.tell(a, b, is == Stretch::Shut);
+    return is == Stretch::Clear;
+}
+
 // Another enemy due that is to come up behind him: looks at one place on his trail. True once it came.
 bool bring_behind(int which, const Place& floor, const Place& hero, float ahead, float height) {
     auto& s = state();
@@ -2718,7 +2816,15 @@ bool bring_behind(int which, const Place& floor, const Place& hero, float ahead,
     look_for_run({0.5f * (at.x + him.x), 0.5f * (at.y + him.y), 0.5f * (at.z + him.z)},
                  0.5f * Trails::flat(at, him) + 3.0f, 0.5f * std::fabs(at.z - him.z) + kLevelWith + 3.0f);
 
-    if (stretch(at, him) != Stretch::Clear
+    // The way along the trail is looked at as well: one kept from before may be shut by now.
+    bool open = true;
+
+    for (int i = point; i != start && open; i = s.trail_walks.before(i)) {
+        const int next = s.trail_walks.before(i);
+        open = check_way(i, next);
+    }
+
+    if (!open || stretch(at, him) != Stretch::Clear
         || !room_for(s.ground.data(), s.solids, s.triangles, place, kRoomWide, kRoomHigh, kFlat)) {
         return false;
     }
@@ -3136,6 +3242,10 @@ void update_trail(const Place& hero) {
     if (!s.navigation || s.dead || moby_class(hero_moby()) == kClankHeroClass || !s.mod->hero_pose(pose)) {
         s.trails.part();
         return;
+    }
+
+    if (!s.trail_read) {
+        read_trail();
     }
 
     if (--s.trail_ticks <= 0) {
@@ -4003,6 +4113,10 @@ void on_frame() {
     }
 
     if (phase != OPENRAC_PLAY_PLAYING || state().mod->loaded_level() < 0) {
+        if (state().was_playing) {
+            keep_trail();
+        }
+
         state().was_playing = false;
         return;
     }
@@ -4262,4 +4376,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.18.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.19.0", dds::load)

@@ -2,7 +2,8 @@
 //
 // Where Ratchet has walked in a level: points about two units apart, and which of them lead straight to each
 // other. What he walked can be walked, so they reach past the map of the floor (floor_map.h). Only places
-// and links, to be kept between visits. No game memory here, so it can be tested alone.
+// and links, kept in a file between visits. A door, or another version of the level, may have shut a way since:
+// each is looked at again just before it is used (tell). No game memory here, so it can be tested alone.
 
 #pragma once
 
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "floor_map.h"
@@ -37,7 +39,11 @@ struct TrailPoint {
     MapPoint at;
     std::uint32_t used = 0;  // When he was last here, for which goes first; 0 for a free place.
     std::array<std::int16_t, kTrailLinks> links{-1, -1, -1, -1, -1, -1};
+    std::array<std::uint8_t, kTrailLinks> fails{};  // On how many visits in a row each was found shut,
+    std::uint8_t shut = 0;                          // and which of them were on this one: a bit for each.
 };
+
+inline constexpr int kTrailFails = 3;  // A way found shut on this many visits is forgotten.
 
 class Trails {
 public:
@@ -55,6 +61,120 @@ public:
         m_count = m_links = 0;
         m_last = -1;
         m_clock = 0;
+        m_changed = false;
+    }
+
+    // Since it was last kept in a file, or read from one.
+    bool changed() const { return m_changed; }
+    void kept() { m_changed = false; }
+
+    // The way between two linked points was looked at: shut, or clear. Shut, it is not gone by on this visit. One
+    // that could not be seen, for the level loads in parts, is not told.
+    void tell(int a, int b, bool shut) {
+        for (const auto& [from, to] : {std::array{a, b}, std::array{b, a}}) {
+            TrailPoint& one = m_points[static_cast<std::size_t>(from)];
+            const auto at = std::find(one.links.begin(), one.links.end(), static_cast<std::int16_t>(to));
+
+            if (at == one.links.end()) {
+                return;
+            }
+
+            const auto which = static_cast<std::size_t>(at - one.links.begin());
+            const auto bit = static_cast<std::uint8_t>(1u << which);
+
+            if (!shut) {
+                m_changed |= one.fails[which] != 0;
+                one.fails[which] = 0;
+                one.shut &= static_cast<std::uint8_t>(~bit);
+            } else if ((one.shut & bit) == 0) {
+                m_changed = true;
+                one.shut |= bit;
+
+                if (++one.fails[which] >= kTrailFails) {
+                    unlink(from, to);
+                    m_links -= from == a;
+                }
+            }
+        }
+    }
+
+    // ---- In a file ----
+
+    static constexpr std::uint16_t kFormat = 1;
+    static constexpr std::size_t kHead = 16, kEach = 34;
+
+    // `disc` and `level` say whose it is: another's is not read.
+    std::vector<std::uint8_t> encode(int disc, int level) const {
+        std::vector<std::uint8_t> out(kHead + kEach * m_points.size());
+        std::uint8_t* to = out.data() + kHead;
+        const auto put = [&](const auto& value) {
+            std::memcpy(to, &value, sizeof value);
+            to += sizeof value;
+        };
+
+        for (const TrailPoint& one : m_points) {
+            put(one.at.x), put(one.at.y), put(one.at.z), put(one.used), put(one.links), put(one.fails);
+        }
+
+        const std::uint32_t sum = check(out.data() + kHead, out.size() - kHead);
+        to = out.data();
+        put(kMagic), put(kFormat), put(static_cast<std::uint8_t>(disc)), put(static_cast<std::uint8_t>(level));
+        put(static_cast<std::uint32_t>(m_points.size())), put(sum);
+        return out;
+    }
+
+    // False, and empty, for anything but a whole one of this disc and level.
+    bool decode(const std::uint8_t* data, std::size_t bytes, int disc, int level) {
+        clear();
+
+        if (bytes < kHead) {
+            return false;
+        }
+
+        const std::uint8_t* from = data;
+        const auto get = [&](auto& value) {
+            std::memcpy(&value, from, sizeof value);
+            from += sizeof value;
+        };
+        std::uint32_t magic = 0, count = 0, sum = 0;
+        std::uint16_t format = 0;
+        std::uint8_t its_disc = 0, its_level = 0;
+        get(magic), get(format), get(its_disc), get(its_level), get(count), get(sum);
+
+        if (magic != kMagic || format != kFormat || its_disc != disc || its_level != level
+            || count > static_cast<std::uint32_t>(kTrailMost) || bytes != kHead + kEach * count
+            || sum != check(from, bytes - kHead)) {
+            return false;
+        }
+
+        for (std::uint32_t i = 0; i < count; ++i) {
+            TrailPoint one;
+            get(one.at.x), get(one.at.y), get(one.at.z), get(one.used), get(one.links), get(one.fails);
+
+            if (!(std::fabs(one.at.x) < 1e5f && std::fabs(one.at.y) < 1e5f && std::fabs(one.at.z) < 1e5f) || one.used == 0) {
+                clear();
+                return false;
+            }
+
+            m_clock = std::max(m_clock, one.used);
+            m_points.push_back(one);
+        }
+
+        m_count = static_cast<int>(count);
+        int ends = 0;
+
+        for (int i = 0; i < size(); ++i) {
+            for (std::int16_t& to : m_points[static_cast<std::size_t>(i)].links) {
+                if (to < 0 || to >= size() || to == i || !linked(to, i)) {
+                    to = -1;
+                }
+
+                ends += to >= 0;
+            }
+        }
+
+        m_links = ends / 2;
+        return true;
     }
 
     // What comes next does not lead on from the last point.
@@ -76,13 +196,16 @@ public:
         }
 
         m_points[static_cast<std::size_t>(to)].used = ++m_clock;
+        m_changed = true;
         m_last = to;
 
         if (from < 0 || from == to) {
             return Step::Went;
         }
 
+        // He just went that way, so it is open.
         if (linked(from, to)) {
+            tell(from, to, false);
             return Step::Went;
         }
 
@@ -126,6 +249,19 @@ public:
     static float flat(const MapPoint& a, const MapPoint& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
 private:
+    static constexpr std::uint32_t kMagic = 0x54534444u;  // "DDST"
+
+    // FNV-1a, for a file cut short or spoilt.
+    static std::uint32_t check(const std::uint8_t* data, std::size_t bytes) {
+        std::uint32_t sum = 2166136261u;
+
+        for (std::size_t i = 0; i < bytes; ++i) {
+            sum = (sum ^ data[i]) * 16777619u;
+        }
+
+        return sum;
+    }
+
     // In a free place, or in that of the one he was at longest ago.
     int add(const MapPoint& at, int keep) {
         int to = size();
@@ -146,7 +282,8 @@ private:
             m_points.emplace_back();
         }
 
-        m_points[static_cast<std::size_t>(to)] = {at, 1, {-1, -1, -1, -1, -1, -1}};
+        m_points[static_cast<std::size_t>(to)] = {};
+        m_points[static_cast<std::size_t>(to)].at = at;
         ++m_count;
         return to;
     }
@@ -181,10 +318,19 @@ private:
 
         *here = static_cast<std::int16_t>(b);
         *there = static_cast<std::int16_t>(a);
+        fresh(a, here - one.begin());
+        fresh(b, there - other.begin());
         ++m_links;
         return true;
     }
 
+    void fresh(int i, std::ptrdiff_t which) {
+        TrailPoint& one = m_points[static_cast<std::size_t>(i)];
+        one.fails[static_cast<std::size_t>(which)] = 0;
+        one.shut &= static_cast<std::uint8_t>(~(1u << which));
+    }
+
+    bool m_changed = false;
     std::vector<TrailPoint> m_points;
     int m_count = 0;
     int m_links = 0;
@@ -217,8 +363,12 @@ public:
                 continue;
             }
 
-            for (const std::int16_t next : trails.point(now.point).links) {
-                if (next < 0) {
+            const TrailPoint& here = trails.point(now.point);
+
+            for (std::size_t which = 0; which < here.links.size(); ++which) {
+                const int next = here.links[which];
+
+                if (next < 0 || (here.shut >> which & 1) != 0) {
                     continue;
                 }
 

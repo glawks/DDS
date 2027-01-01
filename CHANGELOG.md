@@ -2,6 +2,17 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.19.0
+
+Tested against a pretend game only.
+
+- **Trails are kept between visits**, one small file (70 KB at most) for each level in the mod's own folder, written as
+  you pause and as you leave the level. Only places and which lead to each other.
+- **Checked before use.** A way on the trail is looked at just before an enemy is sent by it. A wall or a crate in it:
+  not used, and forgotten after three visits. Floor that is missing does not count against it, as levels like Tabora load in
+  parts. A file cut short, spoilt, or of another disc or version is begun anew.
+- New in the log: "nav: trail of level ... from the last visit".
+
 ## 0.18.0
 
 Tested against a pretend game only.

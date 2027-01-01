@@ -675,6 +675,38 @@ int main() {
         shut = false;
         trails.part();
         CHECK(trails.walk({36, 0, 0}, clear) == Trails::Step::Went && trails.links() == 1);
+        // In a file: the same again, and nothing of another disc, level or format, cut short or spoilt.
+        {
+            Trails kept;
+            kept.clear();
+            for (float x = 0; x <= 60; x += 0.5f) kept.walk({x, 1, 2}, clear);
+            CHECK(kept.changed());
+            const auto bytes = kept.encode(1, 8);
+            Trails back;
+            CHECK(back.decode(bytes.data(), bytes.size(), 1, 8) && !back.changed());
+            CHECK(back.points() == kept.points() && back.links() == kept.links() && back.encode(1, 8) == bytes && back.last() == -1);
+            CHECK(!back.decode(bytes.data(), bytes.size(), 0, 8) && back.points() == 0 && !back.decode(bytes.data(), bytes.size(), 1, 9));
+            CHECK(!back.decode(bytes.data(), bytes.size() - 1, 1, 8) && !back.decode(bytes.data(), 5, 1, 8) && !back.decode(bytes.data(), 0, 1, 8));
+            for (std::size_t i = 0; i < bytes.size(); ++i) { auto bad = bytes; bad[i] ^= 0x41; CHECK(!back.decode(bad.data(), bad.size(), 1, 8) && back.points() == 0); }
+            // A way found shut is left out on this visit, and gone after three; found clear once, it counts from nothing again.
+            const int a = kept.nearest({20, 1, 2}, 1.5f, 1), b = a + 1, links = kept.links();
+            CHECK(kept.linked(a, b));
+            const auto through = [&](const Trails& of) { TrailWalks w; w.from(of, 0, 1000); return w.to(of.size() - 1) < kNoWay; };
+            auto visit = [&] { const auto all = kept.encode(1, 8); CHECK(kept.decode(all.data(), all.size(), 1, 8)); };
+            CHECK(through(kept));
+            kept.tell(a, b, true), kept.tell(a, b, true), kept.tell(b, a, true), kept.tell(a, b, true);
+            CHECK(!through(kept) && kept.linked(a, b) && kept.changed());  // Once a visit.
+            visit();
+            CHECK(through(kept));
+            kept.tell(a, b, true);
+            kept.tell(b, a, false);
+            CHECK(through(kept));
+            for (int i = 0; i < 3; ++i) { CHECK(kept.linked(a, b) && kept.links() == links); visit(); kept.tell(a, b, true); }
+            CHECK(!kept.linked(a, b) && !kept.linked(b, a) && kept.links() == links - 1);
+            kept.tell(a, b, true);
+            kept.walk(kept.point(a).at, clear), kept.walk(kept.point(b).at, clear);  // He goes that way again.
+            CHECK(kept.linked(a, b) && through(kept) && kept.links() == links);
+        }
         // From behind: along the trail, not too near, out of the camera's picture.
         {
             Trails way;

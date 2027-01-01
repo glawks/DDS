@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.18.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.19.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
@@ -102,7 +102,9 @@ the top of `src/pacer.cpp`, the distances at the top of `src/mod.cpp`.
 ## Smarter navigation
 
 On by default, in the mod's settings. With it, the Runaway Vendor flees by a map of the floor round you, and the mod
-remembers where you have walked in the level: a point every two units, for as long as the game runs.
+remembers where you have walked in the level: a point every two units. It keeps the trail of each level in a small file in its own folder beside the memory cards,
+written as you pause and as you leave a level, so quitting without pausing loses the last stretch. Each way is looked at again just before it is used: one found shut is
+left alone, and forgotten after three visits. A file that is spoilt or of another disc is begun anew.
 
 On Harder and Very hard, every other enemy of a wave comes up behind you: 15 to 28 units back along your trail, out of
 the picture, where it can walk straight at you. **WATCH YOUR BACK!** on screen says so as it comes. Where there is no
