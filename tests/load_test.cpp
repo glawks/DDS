@@ -51,7 +51,7 @@ namespace {
 constexpr std::uint32_t kMemory = 0x00800000u;
 constexpr std::uint32_t kEnemyInfo = 0x500000u, kCrateInfo = 0x500100u, kMobys = 0x600000u;
 constexpr std::uint32_t kCrate = 0x700000u, kHeroAt = 0x700100u, kShot = 0x700200u;
-constexpr std::uint32_t kStack = 0xE0000000u, kRequest = kStack + 0xFFF00u;  // A hit's request is on OpenRAC's stack.
+constexpr std::uint32_t kStack = 0xE0000000u;
 constexpr int kEnemies = 10, kGun = 22, kRow = 7;
 
 std::uint8_t* g_mem;
@@ -72,13 +72,15 @@ template <class T> void put(std::uint32_t a, T v) { std::memcpy(g_mem + a, &v, s
 
 // The game's own functions.
 std::int32_t g_damage;
-float g_hit;
 int g_rounds;
 void game_take_damage(std::int32_t n) {
     g_damage = n;
     put<std::int32_t>(g_disc->hero + kHeroHealth, get<std::int32_t>(g_disc->hero + kHeroHealth) - n);
 }
-void game_post_hit(std::uint32_t, std::uint32_t r) { g_hit = get<float>(r + kHitDamage); }
+// The hit that waits, in the next place of the game's ring: put there by whatever means.
+constexpr std::uint32_t kRing = 0x1BF200u;
+std::uint32_t g_waiting;
+std::uint32_t game_get_hit(std::uint32_t, std::uint32_t mask, std::int32_t) { return mask == 0x10000u ? g_waiting : 0; }
 std::int32_t game_take_ammo(std::int32_t, std::int32_t n) { g_rounds = n; return 1; }
 void game_record_death(std::uint32_t, std::int32_t, std::int32_t) {}
 std::int32_t game_level_load(std::int32_t, std::int32_t) { return 77; }
@@ -86,7 +88,7 @@ std::int32_t game_level_load(std::int32_t, std::int32_t) { return 77; }
 int host_hook(openrac_mod*, const char* id, const char* signature, void* replacement, void** original) {
     static const std::map<std::string, std::pair<const char*, void*>> kGame = {
         {"rac2.player.take_damage", {"void(i32)", (void*)game_take_damage}},
-        {"rac2.combat.post_hit", {"void(u32,u32)", (void*)game_post_hit}},
+        {"rac2.combat.get_hit", {"u32(u32,u32,i32)", (void*)game_get_hit}},
         {"rac2.weapon.take_ammo", {"i32(i32,i32)", (void*)game_take_ammo}},
         {"rac2.moby.record_death", {"void(u32,i32,i32)", (void*)game_record_death}},
         {"rac2.level.load", {"i32(i32,i32)", (void*)game_level_load}},
@@ -372,11 +374,16 @@ void frame() { g_frame(g_frame_user); }
 template <class F> F hook(const char* id) { CHECK(g_hooks.count(id)); return (F)g_hooks[id]; }
 
 float hit(std::uint32_t victim, std::uint32_t source) {
-    put<std::uint32_t>(kRequest + kHitSource, source);
-    put<float>(kRequest + kHitDamage, 10.0f);
-    hook<void (*)(std::uint32_t, std::uint32_t)>("rac2.combat.post_hit")(victim, kRequest);
-    CHECK(get<float>(kRequest + kHitDamage) == 10.0f);  // Always put back.
-    return g_hit;
+    static std::uint32_t next = 0;
+    g_waiting = kRing + next++ % kHits * kHitBytes;
+    put<std::uint32_t>(g_waiting + kHitSource, source);
+    put<float>(g_waiting + kHitDamage, 10.0f);
+    const auto read_it = hook<std::uint32_t (*)(std::uint32_t, std::uint32_t, std::int32_t)>("rac2.combat.get_hit");
+    CHECK(read_it(victim, 1, 1) == 0 && get<float>(g_waiting + kHitDamage) == 10.0f);
+    CHECK(read_it(victim, 0x10000, 1) == g_waiting);
+    const float made = get<float>(g_waiting + kHitDamage);
+    CHECK(read_it(victim, 0x10000, 0) == g_waiting && get<float>(g_waiting + kHitDamage) == made);  // Once only.
+    return made;
 }
 
 // Starts from the title with a save that holds this level of difficulty, in hundredths of a percent.
@@ -921,14 +928,20 @@ int main(int argc, char** argv) {
                 }
                 CHECK(std::fabs(lasted / (double)disc.ticks_per_second / special.seconds - 1 + Stamina::burst(special.seconds)) < 0.05);
                 put<float>(health, 40.0f);
+                for (int i = 0; i < 60; ++i) frame();
+                // Three rockets that no hook sees: most of each is given back.
+                for (int i = 0; i < 3; ++i) { put<float>(health, get<float>(health) - 13.0f); frame(); }
+                CHECK(get<float>(health) > 40 * 0.75f && get<float>(health) < 40);
+                put<float>(health, 40.0f);
                 frame();
                 g_ammo_items.clear();
                 g_orbs = 0;
                 put<std::int32_t>(disc.hero + kHeroHealth, 90);
-                put<float>(get<std::uint32_t>(m + kMobyPvars) + 0x50, 10.0f);
+                const float taken = hit(m, kShot);
+                put<float>(health, 40.0f - taken);
                 g_tick(g_tick_user, 0);
                 g_frame(g_frame_user);
-                CHECK(shows(special.name) && std::fabs(g_trail_at - 202) < 0.1 && std::fabs(g_trail_wide - 156) < 0.1);
+                CHECK(shows(special.name) && std::fabs(g_trail_at - (358 - 5.2 * taken)) < 0.1 && std::fabs(g_trail_wide - 5.2 * taken) < 0.1);
                 g_log.clear();
                 kill(m);
                 CHECK(told("special down: ") == 1 && told("after 0 hits") == 0);

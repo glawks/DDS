@@ -88,8 +88,11 @@ inline constexpr std::uint32_t kClassCollision = 0x10u;  // u32 in the class rec
 inline constexpr std::uint32_t kClassKind = 0x46u;      // s16 in the class record: 5 an enemy.
 inline constexpr std::int16_t kKindEnemy = 5;
 
-inline constexpr std::uint32_t kHitSource = 0x10u;  // u32: the moby that dealt a posted hit.
-inline constexpr std::uint32_t kHitDamage = 0x1Cu;  // f32.
+// A hit that waits for a moby, one of a ring of them (rac2-decomp: structs/impact.h).
+inline constexpr std::uint32_t kHits = 64u;
+inline constexpr std::uint32_t kHitBytes = 0x40u;
+inline constexpr std::uint32_t kHitSource = 0x20u;  // u32: the moby that dealt it.
+inline constexpr std::uint32_t kHitDamage = 0x2Cu;  // f32.
 
 // The orb of a nanotech crate: with itself as its parent it floats free, and flies to Ratchet when he
 // is hurt and near (rac2-decomp: moby_create_effect_at_position, nanotech_ball_update). It is all sparks

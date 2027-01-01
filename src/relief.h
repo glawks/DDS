@@ -54,7 +54,7 @@ enum Special { kBrute, kBerserker, kCourier, kSpecials };
 
 inline constexpr SpecialKind kSpecialKinds[kSpecials] = {
     {"OVERPAID BODYGUARD", "Big, slow to die, and billing by the hour.", "CONTRACT TERMINATED", 3.0, 1.5, 1.3, 3, 0xFF3020, 12.0},
-    {"CAFFEINATED INTERN", "Small, breakable, and hits like a deadline.", "BURNED OUT", 0.7, 2.0, 0.8, 2, 0xC040FF, 4.0},
+    {"CAFFEINATED INTERN", "Small, wired, and hits like a deadline.", "BURNED OUT", 1.5, 2.0, 0.8, 2, 0xC040FF, 6.0},
     {"RUNAWAY VENDOR", "It's carrying your ammo. Take it back.", "SOLD OUT", 2.0, 1.0, 1.1, 5, 0xFFC020, 7.0},
 };
 

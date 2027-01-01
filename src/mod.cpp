@@ -249,9 +249,22 @@ struct State {
         double full = 0.0;        // The most it had,
         double health = 0.0;      // and has now.
         Stamina stamina{};
-        int hits = 0;             // That post_hit changed,
-        int ticks = 0;            // and how long since the first.
+        int hits = 0;             // That it read,
+        int ticks = 0;            // how long since the first,
+        double dealt = 0.0;       // what they would have taken
+        double let_through = 0.0; // and did take,
+        double counted = 0.0;     // of that up to the last tick,
+        double unseen = 0.0;      // and what it lost to anything else.
     };
+
+    // The last hit changed in each place of the game's ring.
+    struct Changed {
+        std::uint32_t victim = 0;
+        float damage = 0.0f;
+    };
+
+    std::array<Changed, kHits> changed{};
+    int hits_told = 0;
 
     HealthBar bar;             // Of this one:
     std::uint32_t barred = 0;
@@ -528,6 +541,9 @@ void record_death(Original original, std::uint32_t moby, std::int32_t flags, std
 
 // ---- What the difficulty changes ----
 
+// Hits told in the log for each level load, to see what each gun's do.
+constexpr int kHitsTold = 20;
+
 bool from_gun(std::uint32_t source) {
     const int oclass = moby_class(source);
 
@@ -552,17 +568,26 @@ bool is_lone(std::uint32_t moby) {
     });
 }
 
+// The hit an enemy reads, changed once however often it is read. Not as it is posted: the game's own
+// collision code puts a hit straight in the ring (a rocket that flies into an enemy), past post_hit.
 template <class Original>
-void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
-    const Values& values = state().values;
+std::uint32_t get_hit(Original original, std::uint32_t victim, std::uint32_t mask, std::int32_t keep) {
+    const std::uint32_t hit = original(victim, mask, keep);
 
-    // The request is wherever the gun's code made it, as a rule on OpenRAC's stack (0xE0000000), which
-    // is not the game's memory: the game reads it next, so it can be read.
-    if (in_space() || request == 0 || !is_enemy(victim)) {
-        original(victim, request);
-        return;
+    if (hit == 0 || in_space() || !is_enemy(victim)) {
+        return hit;
     }
 
+    const float damage = read<float>(hit + kHitDamage);
+    State::Changed& changed = state().changed[hit / kHitBytes % kHits];
+
+    // What is there is what was written for this one: read before.
+    if (damage <= 0.0f || (changed.victim == victim && changed.damage == damage)) {
+        return hit;
+    }
+
+    const Values& values = state().values;
+    const auto source = read<std::uint32_t>(hit + kHitSource);
     enemy_hit(victim);
     double scale = 1.0 / values.enemy_health;
 
@@ -576,26 +601,35 @@ void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
         scale /= kSpecialKinds[special->kind].health;
     }
 
-    if (values.gun_damage != 1.0 && from_gun(read<std::uint32_t>(request + kHitSource))) {
+    if (values.gun_damage != 1.0 && from_gun(source)) {
         scale *= values.gun_damage;
     }
 
-    const float damage = read<float>(request + kHitDamage);
-
-    if (special != nullptr && special->full > 0.0 && damage > 0.0f) {
+    if (special != nullptr) {
         ++special->hits;
-        scale = special->stamina.take(damage * scale / special->full) * special->full / damage;
+        special->dealt += damage;
+
+        if (special->full > 0.0) {
+            scale = special->stamina.take(damage * scale / special->full) * special->full / damage;
+        }
+
+        special->let_through += damage * scale;
     }
 
-    if (scale == 1.0) {
-        original(victim, request);
-        return;
+    changed = {victim, static_cast<float>(damage * scale)};
+    write<float>(hit + kHitDamage, changed.damage);
+
+    if (state().hits_told < kHitsTold) {
+        ++state().hits_told;
+        char text[120];
+        std::snprintf(
+            text, sizeof text, "hit: class %d by class %d, %.1f made %.1f%s", moby_class(victim),
+            moby_class(source), damage, changed.damage, special != nullptr ? " (special)" : ""
+        );
+        state().mod->info(text);
     }
 
-    // Put back after: the game may post the same request to the next victim.
-    write<float>(request + kHitDamage, static_cast<float>(damage * scale));
-    original(victim, request);
-    write<float>(request + kHitDamage, damage);
+    return hit;
 }
 
 template <class Original>
@@ -1100,6 +1134,27 @@ bool read_health(State::OneSpecial& one) {
     return one.health < before;
 }
 
+// What it lost to something other than the hits it read is held to the same limits: the rest is given
+// back, while it lives.
+void hold_health(State::OneSpecial& one, double before) {
+    const double extra = before - one.health - (one.let_through - one.counted);
+
+    if (extra < 0.01) {
+        return;
+    }
+
+    one.unseen += extra;
+
+    if (one.health <= 0.0 || one.full <= 0.0) {
+        return;
+    }
+
+    const double share =
+        extra / (one.full * kSpecialKinds[one.kind].health * state().values.enemy_health);
+    one.health += extra - std::min(extra, one.stamina.take(share) * one.full);
+    write<float>(one.block + kBlockHealth, static_cast<float>(one.health));
+}
+
 // The health bar: of the special enemy hit last, or the nearest.
 void update_bar() {
     HealthBar& bar = state().bar;
@@ -1119,9 +1174,11 @@ void update_bar() {
 
             if (read_health(one)) {
                 hit = &one;
+                hold_health(one, before);
             }
 
-            one.ticks += one.hits > 0;
+            one.counted = one.let_through;
+            one.ticks += one.health < one.full;
             one.stamina.step(
                 1.0 / state().disc->ticks_per_second,
                 one.full > 0.0 ? std::max(0.0, before - one.health) / one.full : 0.0,
@@ -1171,7 +1228,7 @@ void update_bar() {
     bar.step(1.0 / state().disc->ticks_per_second);
 }
 
-// Makes a released enemy a special one: its size, bolts, hits and look. Its health is in post_hit.
+// Makes a released enemy a special one: its size, bolts, hits and look. Its health is in get_hit.
 void make_special(const Reserve& reserve, int kind) {
     const SpecialKind& special = kSpecialKinds[kind];
     const Reserve::Piece& self = reserve.pieces[0];
@@ -1364,6 +1421,7 @@ void set_enemy_count(int level) {
     openrac_mod* handle = state().mod->handle();
     const Values& values = state().values;
 
+    state().hits_told = 0;
     state().lone.clear();
     state().reserves.clear();
     state().sent.clear();
@@ -2034,11 +2092,13 @@ void drop_for(std::uint32_t enemy) {
 
     if (const State::OneSpecial* one = special_at(enemy)) {
         special = one->kind;
-        char text[120];
+        char text[160];
         std::snprintf(
-            text, sizeof text, "special down: %s, health %.0f, after %d hits in %.1f s",
+            text, sizeof text,
+            "special down: %s, health %.0f, after %d hits in %.1f s (%.0f damage made %.0f, %.0f unseen)",
             kSpecialKinds[special].name, one->full, one->hits,
-            static_cast<double>(one->ticks) / state().disc->ticks_per_second
+            static_cast<double>(one->ticks) / state().disc->ticks_per_second, one->dealt,
+            one->let_through, one->unseen
         );
         state().mod->info(text);
 
@@ -3009,9 +3069,9 @@ void load(openrac::Mod& mod) {
     mod.hook<openrac::rac2::Hero_TakeDamage>([](auto original, std::int32_t amount) {
         take_damage(original, amount);
     });
-    mod.hook<openrac::rac2::Moby_PostHit>(
-        [](auto original, std::uint32_t victim, std::uint32_t request) {
-            post_hit(original, victim, request);
+    mod.hook<openrac::rac2::Moby_GetHitMessage>(
+        [](auto original, std::uint32_t victim, std::uint32_t mask, std::int32_t keep) {
+            return get_hit(original, victim, mask, keep);
         }
     );
     mod.hook<openrac::rac2::Weapon_TakeAmmo>(
@@ -3066,4 +3126,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.2", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.3", dds::load)

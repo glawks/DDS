@@ -88,7 +88,7 @@ value at the ends with **Strength** at 1 (it can be 0.25 to 2).
 | | Level -1 | Level +1 | How it is done |
 |---|---|---|---|
 | Damage enemies do | x0.5 | x2 | Hook on the hero taking damage |
-| Enemy health | x0.75 | x1.6 | Hits on enemies are divided by it; the health itself is not touched |
+| Enemy health | x0.75 | x1.6 | Hook on the hit an enemy reads (`rac2.combat.get_hit`), divided by it; the health itself is not touched |
 | Gun damage | x1.35 | x0.8 | The same hook, for gun hits only (never the wrench) |
 | Ammo per shot | x0.6 | x1.3 | Hook on taking ammo; fractions carry over |
 | Ammo from pickups | x1.75 | x0.75 | Up to half as much again under 25% total ammo, at any level |
@@ -204,13 +204,13 @@ At most one a wave, always the first to arrive. `special_for` in `src/relief.h` 
 | | Health | Its hits | Size | Bolts | Always drops |
 |---|---|---|---|---|---|
 | Overpaid Bodyguard | x3 | x1.5 | x1.3 | x3 | 1 ammo, 1 health if hurt |
-| Caffeinated Intern | x0.7 | x2 | x0.8 | x2 | 1 ammo, 1 health if hurt |
+| Caffeinated Intern | x1.5 | x2 | x0.8 | x2 | 1 ammo, 1 health if hurt |
 | Runaway Vendor | x2 | x1 | x1.1 | x5 | 3 ammo, 2 health if hurt |
 
-`Stamina` in `src/relief.h` limits how fast one can lose health: full to nothing in 12, 4 and 7 s at the
+`Stamina` in `src/relief.h` limits how fast one can lose health: full to nothing in 12, 6 and 7 s at the
 quickest, with at most a second's worth or 12% in one go. It goes by the health really lost, so hits that
 the game throws away cost the player nothing. Smaller hits hardly stagger it, as the game goes by the share
-of health a hit takes.
+of health a hit takes. What one loses without reading a hit is held to the same limit and the rest given back.
 
 These stack with the level's multipliers. They are the same enemies with other numbers, a glow and a
 health bar: they have no new behaviour. The "hits" column edits damage fields in the enemy's data whose
@@ -248,12 +248,13 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
 - **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers, the
   ranks; and in 0.10.1 on Oozla that waves and special enemies come and get fought, ammo drops, and the
   changes of pace; in 0.11.0 that the health of a special enemy is read and its bar shown.
-- **Never worked in the real game before 0.11.2, as far as the code and glawks's play show:** enemy health, gun
-  strength and everything else that goes through `rac2.combat.post_hit`, with the count of enemies in a fight
-  that the pacing uses. The hit's request is on OpenRAC's stack at 0xE0000000, which the mod took for a bad
-  address. Any impression of the difficulty from before is of the damage taken, ammo and numbers alone.
-- **Failed in the real game up to 0.11.1:** nanotech drops. OpenRAC's `moby_spawn` refuses an orb, which has no
-  class record; since 0.11.2 the game's own `CreateMoby` makes it. Still to be seen.
+- **In 0.11.2 on Oozla:** nanotech drops, and the count and limit on a Lancer's hits on a special enemy (21 hits
+  in 4.4 s, where the limit was 4 s).
+- **Not for every gun before 0.11.3:** enemy health, gun strength, special toughness and the count of enemies in
+  a fight. Up to 0.11.1 no hit was changed (`rac2.combat.post_hit`'s request is on OpenRAC's stack, which the mod
+  took for a bad address). In 0.11.2 rockets were not: a special died with no hit counted. The game's collision
+  code can put a hit in the ring itself, so the mod now changes the hit as the enemy reads it. Any impression of
+  the difficulty from before is mostly of the damage taken, ammo and numbers.
 - **Only in tests against a pretend game** (`tests/load_test.cpp`): what 0.11.0 changed (reading the copies'
   data, moved homes, enemies let go of their ground, room to stand, the health bar and the limit on it), and
   the arena rounds.

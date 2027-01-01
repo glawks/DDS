@@ -4,10 +4,10 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.11.2 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.11.3 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
-0.11.2, which still has to be played, as do the nanotech drops, the special enemies' toughness and the arena rounds.
+0.11.3, which still has to be played, as do the special enemies' toughness and the arena rounds. Nanotech drops work.
 
 [How the director works](docs/DIRECTOR.md) explains the whole system, its numbers and its weak points, for
 anyone reviewing or changing it.
@@ -101,7 +101,7 @@ four at the hardest. When you are low on health or ammo, the one with supplies t
 | | Health | Lasts at least | Its hits | Size | Bolts | Drops |
 |---|---|---|---|---|---|---|
 | Overpaid Bodyguard (red) | x3 | 11 s | x1.5 | x1.3 | x3 | ammo, and nanotech if you are hurt |
-| Caffeinated Intern (purple) | x0.7 | 3 s | x2 | x0.8 | x2 | the same |
+| Caffeinated Intern (purple) | x1.5 | 5 s | x2 | x0.8 | x2 | the same |
 | Runaway Vendor (gold) | x2 | 6 s | x1 | x1.1 | x5 | three lots of ammo, two of nanotech |
 
 While one is near, its name and health show in a bar under your own at the top of the screen: the one you hit last,

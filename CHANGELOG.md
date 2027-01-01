@@ -2,6 +2,19 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.11.3
+
+Seen in the real game with 0.11.2 (Oozla): nanotech drops. A special enemy died to the Minirocket Tube with no
+hit counted. What is below is tested against a pretend game only.
+
+- Fixed: hits by rockets were not changed. The mod now changes the hit an enemy reads, whatever put it there
+  (`rac2.combat.get_hit`, as OpenRAC's own Difficulty mod does), not the hit as a gun posts it.
+- What a special enemy loses in any other way is held to the same limit: most of it is given back.
+- The Caffeinated Intern was made weaker than an ordinary enemy on purpose (x0.7 health). It has x1.5 now, and
+  lasts at least 5 s under fire.
+- The log tells the first 20 hits on enemies in a level, before and after the change, and for each special
+  enemy beaten what its hits were made into.
+
 ## 0.11.2
 
 Seen in the real game with 0.11.1: beaten Swamp Beasts no longer sink. Special enemies were no tougher than
