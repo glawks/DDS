@@ -198,6 +198,9 @@ their attack needs their area (2633, the Mutant Firefly), or because nobody has 
 The copies' data is not in the game's 32 MB but in a room of OpenRAC's at 0xE0200000. Before 0.11.0 the mod
 took that for a bad address: it moved no homes, judged every enemy tied, and found no health.
 
+A copy takes its original's animation as it is. In the middle of a blend that is one of 16 kept poses, which the
+game lends to the original only, so `end_blend` in `src/mod.cpp` puts each copy at the end of it at once.
+
 Distance stands in for the real areas, which have no OpenRAC call and lie elsewhere on each disc.
 
 Ten seconds after each arrival the enemy is judged: fought (next to the player as he was hurt), came at

@@ -2,6 +2,14 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.13.2
+
+- **Fixed: a crash as a sent Crawler attacked on Tabora** (seen in the real game with 0.13.1). The crash report's
+  addresses lie in the game's code that keeps a moby's pose as it starts an animation, called by the Crawler's own
+  code. The game lends out 16 such poses, and the copies were made while their originals were in one: by the time a
+  copy came, the pose was another enemy's. Copies now end that blend as they are made, extra enemies too. The fix
+  is from the code and tested against a pretend game only.
+
 ## 0.13.1
 
 From a log of 0.13.0 on Maktar and Tabora. The fixes are tested against a pretend game only.

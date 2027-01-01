@@ -87,6 +87,16 @@ inline constexpr std::uint32_t kReactPath = 0x7Cu;     // s32: and is kept in th
 inline constexpr std::uint32_t kDataMove = 0x18u;      // and the seventh pointer to its movement,
 inline constexpr std::uint32_t kMovePath = 0x3Cu;      // whose s32 here is the path it stays in, or -1.
 inline constexpr std::uint32_t kMobyScale = 0x2Cu;      // f32.
+// Its animation (rac2-decomp: update_moby_animation_state, moby_alloc_object_slot).
+inline constexpr std::uint32_t kMobyFrame = 0x40u;      // u8: the frame it leaves,
+inline constexpr std::uint32_t kMobyNextFrame = 0x41u;  // u8: and the one it goes to,
+inline constexpr std::uint32_t kMobySeq = 0x42u;        // u8: of these sequences;
+inline constexpr std::uint32_t kMobyNextSeq = 0x43u;    // u8.
+inline constexpr std::uint8_t kSeqKept = 0xFFu;         // It leaves a kept pose, one of 16 the game lends out.
+inline constexpr std::uint32_t kMobyAnimTime = 0x44u;   // f32: how far, 0 to 1,
+inline constexpr std::uint32_t kMobyAnimRate = 0x4Cu;   // f32: and how much of it a tick.
+inline constexpr std::uint32_t kMobyFrameAt = 0x58u;    // u32: where the two frames are,
+inline constexpr std::uint32_t kMobyNextFrameAt = 0x5Cu;  // u32: each with its rate first (f32).
 inline constexpr std::uint32_t kMobyBolts = 0xB4u;      // s16: what it drops.
 inline constexpr std::uint32_t kMobyPitch = 0xF4u;      // f32: below 0 is nose up.
 inline constexpr std::uint32_t kMobyYaw = 0xF8u;        // f32.

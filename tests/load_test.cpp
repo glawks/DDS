@@ -361,6 +361,12 @@ void lay_game() {
         put<std::uint32_t>(moby_address(i) + kMobyPvars, original_data(i));
         put<std::uint16_t>(moby_address(i) + kMobyFlags, 0x5430);
         put<std::uint32_t>(moby_address(i) + kMobyCollision, 0x1234u);
+        // In the middle of a blend from kept pose 3.
+        put<std::uint8_t>(moby_address(i) + kMobySeq, kSeqKept), put<std::uint8_t>(moby_address(i) + kMobyFrame, 3);
+        put<std::uint8_t>(moby_address(i) + kMobyNextSeq, 7), put<std::uint8_t>(moby_address(i) + kMobyNextFrame, 2);
+        put<float>(moby_address(i) + kMobyAnimTime, 0.5f);
+        put<std::uint32_t>(moby_address(i) + kMobyFrameAt, 0x6E0000u), put<std::uint32_t>(moby_address(i) + kMobyNextFrameAt, 0x6E1000u);
+        put<float>(0x6E1000u, 0.25f);
     }
     put<std::uint32_t>(kCrate + kMobyClassInfo, kCrateInfo);
     put<std::uint32_t>(kHeroAt + kMobyClassInfo, kEnemyInfo);
@@ -733,6 +739,16 @@ int main(int argc, char** argv) {
         put<std::uint16_t>(moby_address(500) + kMobyFlags, 0x4000);
         play(1);
         CHECK(get<std::uint16_t>(moby_address(500) + kMobyFlags) == 0x4000);
+        // No copy, held or extra, is left in its original's kept pose; the original is let be.
+        for (int level : {0, 10000}) {
+            start(level);
+            CHECK(get<std::uint8_t>(moby_address(0) + kMobySeq) == kSeqKept);
+            for (int s : g_copy_slots) {
+                const auto m = moby_address(s);
+                CHECK(get<std::uint8_t>(m + kMobySeq) == 7 && get<std::uint8_t>(m + kMobyFrame) == 2 && get<float>(m + kMobyAnimTime) == 0);
+                CHECK(get<std::uint32_t>(m + kMobyFrameAt) == 0x6E1000u && get<float>(m + kMobyAnimRate) == 0.25f);
+            }
+        }
         // A wave waits while he is over a gap, and comes once he is back.
         start(0);
         play(65);

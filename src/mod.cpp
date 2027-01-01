@@ -955,7 +955,26 @@ bool look_around(const Place& hero) {
     return true;
 }
 
+// Ends the blend that a copy may be in from a kept pose. The game lends such a pose to one moby, by its
+// address, so a copy made in the middle of its original's blend names a pose that is soon another enemy's,
+// with other joints: started on its next animation then, it crashed the game (0.13.1, Tabora's Crawlers,
+// which are all blending as the level loads). It stands at once as it would have at the end.
+void end_blend(std::uint32_t moby) {
+    const auto next = read<std::uint32_t>(moby + kMobyNextFrameAt);
+
+    if (read<std::uint8_t>(moby + kMobySeq) != kSeqKept || !in_ram(next, 4u)) {
+        return;
+    }
+
+    write<std::uint8_t>(moby + kMobySeq, read<std::uint8_t>(moby + kMobyNextSeq));
+    write<std::uint8_t>(moby + kMobyFrame, read<std::uint8_t>(moby + kMobyNextFrame));
+    write<std::uint32_t>(moby + kMobyFrameAt, next);
+    write<float>(moby + kMobyAnimRate, read<float>(next));
+    write<float>(moby + kMobyAnimTime, 0.0f);
+}
+
 void hold(const Reserve::Piece& piece) {
+
     write<std::uint16_t>(
         piece.moby + kMobyFlags,
         static_cast<std::uint16_t>((piece.flags | kFlagHidden | kFlagNoUpdate) & ~kFlagsTarget)
@@ -1717,6 +1736,24 @@ void set_enemy_count(int level) {
 
     if (values.fewer_enemies <= 0.0) {
         make_reserves(kReservesMost);
+    }
+
+    // Every copy, and what was copied with it.
+    std::vector<int> before;
+
+    for (const openrac_moby& moby : mobys) {
+        if ((moby.flags & OPENRAC_MOBY_DEAD) == 0) {
+            before.push_back(moby.slot);
+        }
+    }
+
+    std::sort(before.begin(), before.end());
+
+    for (const openrac_moby& moby : state().mod->moby_list()) {
+        if (moby.key < 0 && (moby.flags & OPENRAC_MOBY_DEAD) == 0 && in_ram(moby_at(moby.slot), kMobyBytes)
+            && !std::binary_search(before.begin(), before.end(), moby.slot)) {
+            end_blend(moby_at(moby.slot));
+        }
     }
 
     keep_reserves(copies);
@@ -3505,4 +3542,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.13.1", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.13.2", dds::load)
