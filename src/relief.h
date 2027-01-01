@@ -47,14 +47,43 @@ struct SpecialKind {
     double size;          // its model,
     int bolts;            // and its bolts.
     std::uint32_t colour;
+    double seconds;       // It lasts at least this long under fire, whatever the gun.
 };
 
 enum Special { kBrute, kBerserker, kCourier, kSpecials };
 
 inline constexpr SpecialKind kSpecialKinds[kSpecials] = {
-    {"OVERPAID BODYGUARD", "Big, slow to die, and billing by the hour.", "CONTRACT TERMINATED", 3.0, 1.5, 1.3, 3, 0xFF3020},
-    {"CAFFEINATED INTERN", "Small, breakable, and hits like a deadline.", "BURNED OUT", 0.7, 2.0, 0.8, 2, 0xC040FF},
-    {"RUNAWAY VENDOR", "It's carrying your ammo. Take it back.", "SOLD OUT", 2.0, 1.0, 1.1, 5, 0xFFC020},
+    {"OVERPAID BODYGUARD", "Big, slow to die, and billing by the hour.", "CONTRACT TERMINATED", 3.0, 1.5, 1.3, 3, 0xFF3020, 12.0},
+    {"CAFFEINATED INTERN", "Small, breakable, and hits like a deadline.", "BURNED OUT", 0.7, 2.0, 0.8, 2, 0xC040FF, 4.0},
+    {"RUNAWAY VENDOR", "It's carrying your ammo. Take it back.", "SOLD OUT", 2.0, 1.0, 1.1, 5, 0xFFC020, 7.0},
+};
+
+// Keeps a special enemy from melting: its hits share an allowance that fills up with time. All in
+// shares of its full health.
+class Stamina {
+public:
+    static constexpr double kLeast = 0.0005;  // Every hit is felt, or the game would take it for none.
+
+    // The most at once: a second's worth, but never less than this much of it.
+    static double burst(double least) { return std::max(0.12, 1.0 / least); }
+
+    // Once a tick. `lost`: what it really lost since the last, which the game may make more or less
+    // of than was let through. `least`: the seconds from full to nothing.
+    void step(double seconds, double lost, double least) {
+        m_left = std::min(burst(least), m_left - lost + seconds / least);
+        m_through = 0.0;
+    }
+
+    // What is let through of a hit of `share`.
+    double take(double share) {
+        const double through = std::min(share, std::max(kLeast, m_left - m_through));
+        m_through += through;
+        return through;
+    }
+
+private:
+    double m_left = 0.12;
+    double m_through = 0.0;  // Since the last step.
 };
 
 constexpr double kSpecialNone = -0.2;  // At and under this level only the one with supplies comes.

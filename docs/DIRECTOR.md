@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.10.1. Where this text and the code differ, the code is right.
+0.11.0. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -156,7 +156,8 @@ A wave asked for in the menu may take any held enemy, the nearest first. How tho
 counted apart: once two of a kind that should keep to its ground came at the player, it is taken to roam.
 
 A spot needs a floor and a clear path to the player. The first half of the tries for each enemy must be
-outside the camera's view; after that any valid spot will do. The search is spread over ticks, and waits
+outside the camera's view; after that any valid spot will do. There must be room to stand too: no wall or
+solid object within 1.6 units and 2.5 units of air above (`room_for` in `src/ground.h`). The search is spread over ticks, and waits
 while the player is off the ground.
 
 So a wave is always made of the kinds of enemy already around, and a cleared or empty area can run
@@ -173,6 +174,17 @@ each kind that is copied, where those numbers are. As a copy is held, they are r
 | Free: none of its numbers names a path or area | within 80 units of its original, and 15 up or down | anywhere valid |
 | Keeps to its ground: at least one does, or its code needs one | within 30 units, and 8 up or down | within 30 units of its original |
 | Part of its place, or its code not understood | never (the second kind with All possible) | |
+
+`kFreed` in the same file lists kinds that are let go when they come (2466 Swamp Beast, 2501 Brute, 2638
+Chickenbot): the numbers that tie them become -1, which their code takes as "no area" and then sees by
+distance. They count as free, whatever their numbers. One that waits in water, a drop ship or on its way in
+is put in the state in which it fights. A Swamp Beast with nobody in sight walks to its home, so its home is
+kept at the player. The Brute's and Chickenbot's part is from the OpenRAC Commando fork, seen working by its
+authors; the Swamp Beast's is from reading the decompiled code. Other kinds are not on the list because
+their attack needs their area (2633, the Mutant Firefly), or because nobody has worked them out yet.
+
+The copies' data is not in the game's 32 MB but in a room of OpenRAC's at 0xE0200000. Before 0.11.0 the mod
+took that for a bad address: it moved no homes, judged every enemy tied, and found no health.
 
 Distance stands in for the real areas, which have no OpenRAC call and lie elsewhere on each disc.
 
@@ -193,6 +205,11 @@ At most one a wave, always the first to arrive. `special_for` in `src/relief.h` 
 | Overpaid Bodyguard | x3 | x1.5 | x1.3 | x3 | 1 ammo, 1 health if hurt |
 | Caffeinated Intern | x0.7 | x2 | x0.8 | x2 | 1 ammo, 1 health if hurt |
 | Runaway Vendor | x2 | x1 | x1.1 | x5 | 3 ammo, 2 health if hurt |
+
+`Stamina` in `src/relief.h` limits how fast one can lose health: full to nothing in 12, 4 and 7 s at the
+quickest, with at most a second's worth or 12% in one go. It goes by the health really lost, so hits that
+the game throws away cost the player nothing. Smaller hits hardly stagger it, as the game goes by the share
+of health a hit takes.
 
 These stack with the level's multipliers. They are the same enemies with other numbers, a glow and a
 health bar: they have no new behaviour. The "hits" column edits damage fields in the enemy's data whose
@@ -227,10 +244,12 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
 
 ## What has been checked
 
-- **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers and
-  the ranks.
-- **Only in tests against a pretend game** (`tests/load_test.cpp`): waves, the pacing, the registry's effect, arena rounds, special enemies,
-  the health bar and drops.
+- **In the real game:** loading, extra and left-out enemies, holding a fixed difficulty, live numbers, the
+  ranks; and in 0.10.1 on Oozla that waves and special enemies come and get fought, ammo drops, and the
+  changes of pace.
+- **Only in tests against a pretend game** (`tests/load_test.cpp`): what 0.11.0 changed (reading the copies'
+  data, moved homes, enemies let go of their ground, room to stand, the health bar and the limit on it), and
+  the arena rounds.
 - **Only read in the decompiled code:** every entry of the registry. The log's `wave:` lines are there to
   confirm or correct them.
 - **Open:** random lag spikes were seen with 0.5.1. The cause is not known, and it may not be this mod.

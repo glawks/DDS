@@ -2,6 +2,22 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.11.0
+
+From the first session in which waves came (0.10.1, Oozla): they do come, get fought, and drop ammo. What is
+new here is tested against a pretend game only, which now keeps the copies' data where OpenRAC does.
+
+- Fixed: the mod could not read or change the data of the enemies it sends, which OpenRAC keeps outside the
+  game's own memory. So special enemies had no health bar and no harder hits, every enemy was taken to be
+  tied to its ground, and each had its home where the level put it and walked back there, walls or not.
+- Special enemies last: at least about 11 s (Bodyguard), 3 s (Intern) or 6 s (Vendor) under constant fire,
+  whatever the gun.
+- Swamp Beasts, Brutes and Chickenbots are let go of their part of the level when they come and hunt you
+  anywhere. Swamp Beasts that wait under water get up on land first, and walk to you when they see nobody.
+- Enemies only come where there is room for them: no wall, door or crate close by, and nothing overhead.
+- The special enemy's name and bar are under the game's health panel instead of on it. Rank messages move
+  out of their way.
+
 ## 0.10.1
 
 From the first log of the real game (0.10.0, Maktar and Oozla), where no wave came. Tested against a pretend

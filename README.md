@@ -4,9 +4,9 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.10.1 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
-working in the real game. The waves, special enemies, drops and arena rounds are tested against a pretend game only:
-before 0.10.1 no wave, special enemy or drop could come in the real one.
+**0.11.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+enemies and ammo drops are seen working in the real game. What 0.11.0 changes (enemies let go of their ground,
+the health bar, tougher special enemies) and the arena rounds are tested against a pretend game only.
 
 [How the director works](docs/DIRECTOR.md) explains the whole system, its numbers and its weak points, for
 anyone reviewing or changing it.
@@ -79,7 +79,8 @@ held out of the game until they are needed: up to two of each enemy and 48 in a 
 at each load or respawn. Only those whose own ground is within 80 units of you come, 9 to 18 units
 from you, over open floor and behind the camera where there is room.
 
-Many enemies can only see and fight inside their own part of the level. Those come only while you are
+Many enemies can only see and fight inside their own part of the level. Swamp Beasts, the Thugs-4-Less
+Brutes and the Megacorp Chickenbots are let go of theirs when they come, so they hunt you anywhere. The others come only while you are
 within 30 units of where the level put them, and come no farther than that from it themselves. A few kinds
 whose code is not understood yet never come, unless **Which enemies** is All possible. This list, in
 `src/reinforcements.h`, is from reading the game's code and still has to be checked in play: a kind that
@@ -96,17 +97,18 @@ the top of `src/pacer.cpp`, the distances at the top of `src/mod.cpp`.
 Some waves bring one glowing enemy, announced on screen: about one in three in the middle, three in
 four at the hardest. When you are low on health or ammo, the one with supplies turns up more.
 
-| | Health | Its hits | Size | Bolts | Drops |
-|---|---|---|---|---|---|
-| Overpaid Bodyguard (red) | x3 | x1.5 | x1.3 | x3 | ammo, and nanotech if you are hurt |
-| Caffeinated Intern (purple) | x0.7 | x2 | x0.8 | x2 | the same |
-| Runaway Vendor (gold) | x2 | x1 | x1.1 | x5 | three lots of ammo, two of nanotech |
+| | Health | Lasts at least | Its hits | Size | Bolts | Drops |
+|---|---|---|---|---|---|---|
+| Overpaid Bodyguard (red) | x3 | 11 s | x1.5 | x1.3 | x3 | ammo, and nanotech if you are hurt |
+| Caffeinated Intern (purple) | x0.7 | 3 s | x2 | x0.8 | x2 | the same |
+| Runaway Vendor (gold) | x2 | 6 s | x1 | x1.1 | x5 | three lots of ammo, two of nanotech |
 
-While one is near, its name and health show in a bar at the top of the screen: the one you hit last,
+While one is near, its name and health show in a bar under your own at the top of the screen: the one you hit last,
 if there are more. An enemy whose health can't be read shows its name alone. The look is in
 `src/health_bar.h`.
 
-These come on top of the difficulty. **Send a special enemy** in OpenRAC's menu brings each in turn.
+However big the gun, it can only take so much off one in a second: the time in the table is under constant
+fire. The health and hits come on top of the difficulty. **Send a special enemy** in OpenRAC's menu brings each in turn.
 The names and numbers are in `src/relief.h`.
 
 ## Health and ammo drops
@@ -158,3 +160,5 @@ The numbers to tune are at the top of `src/director.cpp`.
 
 GPL-3.0-or-later. The game addresses, the list of enemies safe to copy and the ammo rule come from
 OpenRAC's [NG++ and Difficulty](https://git.openrac.dev/OpenRAC/openrac-mods) mods.
+How Brutes and Chickenbots are let go of their ground comes from the OpenRAC fork of
+[OpenRAC Commando](https://github.com/mikedesigns101-cell/OpenRAC-Commando) (GPL-3.0-or-later).

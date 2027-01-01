@@ -69,4 +69,53 @@ const Triangle* first_on_line(
     return first;
 }
 
+// Whether there is room to stand at the floor `at` for one `radius` wide and `height` high: no wall in it
+// or round it, and nothing over its head. Of the `count` triangles the first `level` are the level's, and
+// only they can be over it. A slope it could walk up (its normal `flat` or more up) is no wall.
+template <class Triangle>
+bool room_for(
+    const Triangle* triangles, int count, int level, const float at[3], float radius, float height, float flat
+) {
+    constexpr int kSides = 8;
+    float round[2][kSides][3];  // At the height of its legs and of its chest.
+
+    for (int i = 0; i < kSides; ++i) {
+        const float turn = 6.2831853f * static_cast<float>(i) / kSides;
+
+        for (int k = 0; k < 2; ++k) {
+            round[k][i][0] = at[0] + radius * std::cos(turn);
+            round[k][i][1] = at[1] + radius * std::sin(turn);
+            round[k][i][2] = at[2] + height * (k == 0 ? 0.3f : 0.8f);
+        }
+    }
+
+    const float low[3] = {at[0], at[1], at[2] + 0.3f};
+    const float high[3] = {at[0], at[1], at[2] + height};
+
+    for (int n = 0; n < count; ++n) {
+        const Triangle& one = triangles[n];
+
+        if (n < level && meets(one.corners, low, high) >= 0.0f) {
+            return false;
+        }
+
+        if (std::fabs(one.normal[2]) >= flat) {
+            continue;
+        }
+
+        for (const auto& ring : round) {
+            const float middle[3] = {at[0], at[1], ring[0][2]};
+
+            for (int i = 0; i < kSides; ++i) {
+                if (meets(one.corners, middle, ring[i]) >= 0.0f
+                    || meets(one.corners, ring[i], ring[(i + 1) % kSides]) >= 0.0f) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
 }  // namespace dds

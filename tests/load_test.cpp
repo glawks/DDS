@@ -16,6 +16,7 @@
 #include "arena.h"
 #include "game.h"
 #include "openrac/openrac_mod.h"
+#include "reinforcements.h"
 #include "relief.h"
 
 #if defined(_WIN32)
@@ -25,8 +26,17 @@
 #undef far
 static void* open_library(const char* p) { return (void*)LoadLibraryA(p); }
 static void* symbol(void* l, const char* n) { return (void*)GetProcAddress((HMODULE)l, n); }
+// The 4 GB of addresses that the game's code can name, of which only what is laid out takes memory.
+static std::uint8_t* reserve_memory() { return (std::uint8_t*)VirtualAlloc(nullptr, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS); }
+static void lay_memory(std::uint8_t* at, std::size_t n) { if (!VirtualAlloc(at, n, MEM_COMMIT, PAGE_READWRITE)) std::exit(1); }
 #else
 #include <dlfcn.h>
+#include <sys/mman.h>
+static std::uint8_t* reserve_memory() {
+    void* p = mmap(nullptr, 0x100000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    return p == MAP_FAILED ? nullptr : (std::uint8_t*)p;
+}
+static void lay_memory(std::uint8_t* at, std::size_t n) { if (mprotect(at, n, PROT_READ | PROT_WRITE) != 0) std::exit(1); }
 static void* open_library(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
 static void* symbol(void* l, const char* n) { return dlsym(l, n); }
 #endif
@@ -44,6 +54,7 @@ constexpr std::uint32_t kCrate = 0x700000u, kHeroAt = 0x700100u, kShot = 0x70020
 constexpr int kEnemies = 10, kGun = 22, kRow = 7;
 
 std::uint8_t* g_mem;
+int g_kind = 2466;  // The class of the level's enemies: one that is let go of its ground in a wave.
 const Disc* g_disc;
 int g_level = 1, g_phase = OPENRAC_PLAY_PLAYING;
 std::string g_reach = "tested", g_difficulty = "adapt";
@@ -176,11 +187,11 @@ void arm() {
 bool g_world;
 float g_shore = 1e9f, g_wall = 1e9f;
 int g_lines, g_settled;
-// Laid out as the game's: an original's data is large, a copy's as large, in room of its own, and a
+// Laid out as the game's: an original's data is large, a copy's as large, in the port's room, and a
 // spawned moby has 0x80 bytes, slot after slot. An enemy's home and its gun are far into its data.
 constexpr std::uint32_t kDataBytes = 0x400u, kHomeAt = 0x200u, kGunAt = 0x1F0u;
 std::uint32_t original_data(int slot) { return 0x720000u + (std::uint32_t)slot * kDataBytes; }
-std::uint32_t copy_data(int copy) { return 0x730000u + (std::uint32_t)(copy - 100) * kDataBytes; }
+std::uint32_t copy_data(int copy) { return kPortRoom + 0x1000u + (std::uint32_t)(copy - 100) * kDataBytes; }
 std::uint32_t part_data(int slot) { return 0x690000u + (std::uint32_t)slot * 0x80u; }
 std::uint32_t g_tie = 0;  // Where every enemy's data names an area of the level, 0 for none.
 int g_shared = -1;  // A copy whose gun another moby uses too.
@@ -264,7 +275,7 @@ int host_moby_list(openrac_moby* out, int max) {
         out[i].slot = i;
         out[i].key = i;
         out[i].position[0] = g_world ? 20.0f + i : i == g_far ? 100.0f : 1.0f * i;
-        out[i].oclass = i == 9 ? g_untested : 2466;  // The last is not in the table.
+        out[i].oclass = i == 9 ? g_untested : g_kind;  // The last is not in the table.
     }
     int count = kEnemies;
     for (int slot = kParts; g_armed && slot <= kBanner; ++slot, ++count) {
@@ -302,7 +313,7 @@ int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_wal
             std::memset(g_mem + data, 0, m == copy ? kDataBytes : 0x80);
             g_copy_slots.push_back(m);
         }
-        for (std::uint32_t at : {0x308u, 0x30Cu, 0x364u, 0x398u}) put<std::int32_t>(copy_data(copy) + at, at == g_tie ? 0 : -1);
+        for (std::uint32_t at : {0x308u, 0x30Cu, 0x364u, 0x398u, 0x214u, 0x294u, 0x298u, 0x29Cu}) put<std::int32_t>(copy_data(copy) + at, at == g_tie ? 0 : -1);
         put<std::uint16_t>(moby_address(gun) + kMobyClass, 2503);
         put<std::uint32_t>(moby_address(gun) + kMobyClassInfo, kCrateInfo);
         std::memcpy(g_mem + copy_data(copy) + kHomeAt, g_mem + moby_address(slot) + kMobyPosition, 12);
@@ -326,7 +337,7 @@ void lay_game() {
         put<std::uint32_t>(kMobys + i * kMobyBytes + kMobyClassInfo, kEnemyInfo);
         put<std::uint8_t>(kMobys + i * kMobyBytes + kMobyGroup, 0xFF);
     }
-    for (int i = 0; i < kEnemies; ++i) put<std::uint16_t>(kMobys + i * kMobyBytes + kMobyClass, i == 9 ? g_untested : 2466);
+    for (int i = 0; i < kEnemies; ++i) put<std::uint16_t>(kMobys + i * kMobyBytes + kMobyClass, i == 9 ? g_untested : g_kind);
     if (g_armed) arm();
     g_killed.clear();
     g_copy_slots.clear();
@@ -393,7 +404,10 @@ int main(int argc, char** argv) {
     info.size = sizeof info;
     query(&info);
     CHECK(!std::strcmp(info.id, "dynamic-difficulty") && info.api_minor == 27);
-    g_mem = (std::uint8_t*)std::calloc(1, kMemory);
+    g_mem = reserve_memory();
+    CHECK(g_mem);
+    lay_memory(g_mem, kMemory);
+    lay_memory(g_mem + kPortRoom, kPortRoomSize);
 
     static openrac_api api{};
     api.size = sizeof api;
@@ -714,7 +728,7 @@ int main(int argc, char** argv) {
             const float away = std::hypot(x, y);
             CHECK(away >= 8.9f && away <= 18.1f && x < 0);  // Behind the camera, which looks along x.
             const auto d = copy_data(s);
-            CHECK(near(get<float>(d + kHomeAt), x) && near(get<float>(d + kHomeAt + 4), y) && get<float>(d + kHomeAt + 0x10) == 77.0f);
+            CHECK(near(get<float>(d + kHomeAt), 0) && near(get<float>(d + kHomeAt + 4), 0) && get<float>(d + kHomeAt + 0x10) == 77.0f);
             CHECK(!held(s + 400));
             CHECK(near(get<float>(moby_address(s + 400) + kMobyPosition), x));
         }
@@ -732,7 +746,8 @@ int main(int argc, char** argv) {
         CHECK(!out().empty() && told("pace: wave after") >= 1 && told("pace: rest after") >= 1);
         // One that keeps to its ground (20 to 29 along x) comes no farther than that from it, and not
         // at all while he is out of its reach; the log says so once.
-        g_tie = 0x30C;
+        g_tie = 0x214;
+        g_kind = 2633;
         start(0);
         put<float>(kHeroAt + kMobyPosition, -15.0f);
         g_log.clear();
@@ -743,6 +758,8 @@ int main(int argc, char** argv) {
         const int came = (int)out().size();
         CHECK(a_wave(out().size()) && told("(keeps to its ground)") == came);
         for (int s : out()) CHECK(std::hypot(get<float>(moby_address(s) + kMobyPosition) - 20 - (s - 100) % 8, get<float>(moby_address(s) + kMobyPosition + 4)) < 30.1f);
+        // Its home is where it came: one that keeps to its ground is not led.
+        for (int s : out()) for (int i = 0; i < 8; i += 4) CHECK(near(get<float>(copy_data(s) + kHomeAt + i), get<float>(moby_address(s) + kMobyPosition + i)));
         g_tie = 0;
         // Four that came and stood there: that kind is not sent again, even after a load.
         g_log.clear();
@@ -767,9 +784,9 @@ int main(int argc, char** argv) {
         CHECK(told("fought within 10 s") >= 2);
         // Asked for from far off: they come all the same, kept to their ground or not. Two that come at
         // him are proof that their kind roams.
-        g_tie = 0x30C;
+        g_tie = 0x214;
         start(0);
-        CHECK(told("held: 16 of class 2466, kept to their ground by the number at 0x30C") >= 1);
+        CHECK(told("held: 16 of class 2633, kept to their ground by the number at 0x214\n") >= 1);
         put<float>(kHeroAt + kMobyPosition, -100.0f);
         g_log.clear();
         g_asked = 1;
@@ -782,6 +799,34 @@ int main(int argc, char** argv) {
         put<float>(kHeroAt + kMobyPosition, -45.0f);  // Too far for one that keeps to its ground.
         play(150);
         CHECK(told("pace: wave after") == 2);
+        // A Swamp Beast is let go of its ground: the numbers that tie it are gone, it sees by distance,
+        // and its home follows him. One that waits in the water, with nothing to touch, gets up on land.
+        g_tie = 0x30C;
+        g_kind = 2466;
+        put<std::uint32_t>(kEnemyInfo + kClassCollision, 0x4321u);
+        start(0);
+        CHECK(told("held: 16 of class 2466, kept to their ground by the number at 0x30C, and let go of it") >= 1);
+        for (int s : g_copy_slots) if (s < 500) {
+            const auto m = moby_address(s), d = copy_data(s);
+            put<std::uint8_t>(m + kMobyState, s % 2 ? 1 : 2);
+            put<std::uint8_t>(m + kMobyBehavior, s % 2 ? 1 : 3);
+            put<std::int32_t>(d + 0x390, 7);
+            put<std::int32_t>(d + 0x14C, 7);
+            put<float>(m + kMobySphere, 1024.0f * 20), put<float>(m + kMobySphere + 12, 1024.0f);
+        }
+        put<float>(kHeroAt + kMobyPosition, -45.0f);  // Too far for one that keeps to its ground.
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        play(4);
+        CHECK(out().size() == 3);
+        for (int s : out()) {
+            const auto m = moby_address(s), d = copy_data(s);
+            for (std::uint32_t at : {0x390u, 0x394u, 0x398u, 0x30Cu, 0x364u, 0x14Cu, 0xDCu}) CHECK(get<std::int32_t>(d + at) == -1);
+            CHECK(get<float>(d + 0x388) == kSight && near(get<float>(d + kHomeAt), -45) && get<float>(d + kHomeAt + 0x10) == 77.0f);
+            CHECK(get<std::uint8_t>(m + kMobyState) == (s % 2 ? 1 : 2) && get<std::uint8_t>(m + kMobyBehavior) == 3);
+            // Its ball went along: as far from where it was as the level's first enemy at 20.
+            CHECK(std::fabs(get<float>(m + kMobySphere) / 1024 - 20 - (get<float>(m + kMobyPosition) - 20 - (s - 100) % 8)) < 0.1);
+        }
         g_tie = 0;
         put<float>(kHeroAt + kMobyPosition, 0.0f);
         // What keeps one that is asked for from coming is said: on screen too.
@@ -854,8 +899,19 @@ int main(int argc, char** argv) {
                 if (near(get<float>(m + kMobyScale), 1.0)) { CHECK(std::fabs(hit(m, kShot) - 10) < 0.2); continue; }
                 ++found;
                 CHECK(near(get<float>(m + kMobyScale), special.size) && near(get<float>(moby_address(s + 400) + kMobyScale), special.size));
-                CHECK(std::fabs(hit(m, kShot) - 10 / special.health) < 1e-2 && get<std::int16_t>(m + kMobyBolts) == 10 * special.bolts);
+                CHECK(std::fabs(hit(m, kShot) - std::min(10 / special.health, 40 * Stamina::burst(special.seconds))) < 1e-2 && get<std::int16_t>(m + kMobyBolts) == 10 * special.bolts);
                 CHECK(get<std::uint8_t>(get<std::uint32_t>(m + kMobyPvars) + 0x64) == std::ceil(4 * special.damage));
+                // The biggest gun, all the time: it lasts as long as it should, and no longer.
+                const auto health = get<std::uint32_t>(m + kMobyPvars) + 0x50;
+                int lasted = 0;
+                for (; get<float>(health) > 0; ++lasted) {
+                    CHECK(lasted < 9999);
+                    put<float>(health, get<float>(health) - hit(m, kShot) - (lasted % 2 ? hit(m, kShot) : 0));
+                    frame();
+                }
+                CHECK(std::fabs(lasted / (double)disc.ticks_per_second / special.seconds - 1 + Stamina::burst(special.seconds)) < 0.05);
+                put<float>(health, 40.0f);
+                frame();
                 g_ammo_items.clear();
                 g_orbs = 0;
                 put<std::int32_t>(disc.hero + kHeroHealth, 90);

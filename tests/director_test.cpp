@@ -410,6 +410,52 @@ int main() {
         for (int i = 10; i < 90; ++i) t.add(i, Outcome::Fought);  // Full: the rest go untold.
         CHECK(t.add(99, Outcome::Fought) == nullptr && t.given_up(5));
     }
+    // Let go of their ground: every kind is one that can be sent, all it changes is in its data, and it
+    // starts to fight from where it waits, but not once it fights or dies.
+    for (const Freed& one : kFreed) {
+        CHECK(may_be_sent(one.oclass, false) && freed(one.oclass) == &one && one.lead + 12 <= one.bytes);
+        for (std::uint32_t at : one.none) CHECK(at + 4 <= one.bytes);
+        for (std::uint32_t at : one.homes) CHECK(at + 12 <= one.bytes);
+    }
+    CHECK(freed(2859) == nullptr && freed(2633) == nullptr);
+    CHECK(wake(2466, 0, 1).now && wake(2466, 7, 3).now && !wake(2466, 2, 3).now && !wake(2466, 0, 7).now);
+    CHECK(wake(2501, 13, 0).now && !wake(2501, 16, 0).now && !wake(2501, 1, 0).now && wake(2638, 13, 0).state == 9);
+    CHECK(!wake(2638, 9, 2).now && !wake(2633, 13, 0).now);
+    // Room to stand: a wall two away, one at one away, a thin post between two lines, a low roof, a
+    // slope, and a crate beside it but not under its chin.
+    {
+        struct Face { float corners[3][3]; float normal[3]; };
+        const auto room = [] (const Face& face, int level) { const float at[3] = {0, 0, 0}; return room_for(&face, 1, level, at, 1.6f, 2.5f, 0.7f); };
+        const auto wall = [] (float x) { return Face{{{x, -9, -9}, {x, 9, -9}, {x, 0, 20}}, {1, 0, 0}}; };
+        CHECK(room(wall(2), 1) && !room(wall(1), 1) && !room(wall(-1), 0));
+        CHECK(!room({{{1.3f, 0.5f, -1}, {1.5f, 0.7f, -1}, {1.4f, 0.6f, 9}}, {0.7f, -0.7f, 0}}, 1));
+        const auto roof = [] (float z) { return Face{{{-9, -9, z}, {9, -9, z}, {0, 9, z}}, {0, 0, -1}}; };
+        CHECK(room(roof(3), 1) && !room(roof(2), 1) && room(roof(2), 0) && room(roof(0), 1));
+        CHECK(room({{{-9, -9, -6}, {9, -9, 6}, {0, 20, 0}}, {-0.55f, 0, 0.83f}}, 1));
+    }
+    // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.
+    {
+        Stamina s;
+        CHECK(s.take(0.05) == 0.05 && std::fabs(s.take(0.5) - 0.07) < 1e-9 && s.take(0.5) == Stamina::kLeast);
+        for (const SpecialKind& kind : kSpecialKinds) {
+            for (int a_second : {1, 4, 60}) {
+                Stamina one;
+                double left = 1.0, lost = 0.0;
+                int ticks = 0;
+                for (; left > 0 && ticks < 9999; ++ticks) {
+                    one.step(1 / 60.0, lost, kind.seconds);
+                    lost = ticks % (60 / a_second) == 0 ? one.take(1.0) : 0.0;
+                    left -= lost;
+                }
+                CHECK(ticks / 60.0 > 0.7 * kind.seconds && ticks / 60.0 < 1.5 * kind.seconds + 1);
+            }
+        }
+        // Hits that the game throws away cost it nothing.
+        Stamina held;
+        for (int i = 0; i < 60; ++i) { held.step(1 / 60.0, 0, 12); held.take(1.0); }
+        held.step(1 / 60.0, 0, 12);
+        CHECK(held.take(1.0) == Stamina::burst(12));
+    }
     // Drops and specials.
     CHECK(drop_rate(0.8, kHealthFrom, kHealthMost, 2) == 0 && drop_rate(0, kHealthFrom, kHealthMost, 1) == kHealthMost);
     CHECK(drop_ease(-1, 1) == 2 && drop_ease(0, 1) == 1 && drop_ease(1, 1) == 0.5 && drop_rate(0, 1, 1, 9) == 1);

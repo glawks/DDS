@@ -6,7 +6,11 @@
 // game memory here, so it can be tested alone.
 //
 // Where a kind keeps those numbers is from reading rac2-decomp's enemy code (its headers and update
-// functions). None of it was seen in the real game yet; the log's "wave:" lines are to check it.
+// functions). The log's "wave:" lines are to check it.
+//
+// How a Brute and a Chickenbot are freed of them (kFreed) is from the OpenRAC Commando fork's
+// moby_relocate.c (Copyright (c) 2026 the OpenRAC contributors, GPL-3.0-or-later), whose authors found
+// it with the Commando mod and saw it work in the game.
 
 #pragma once
 
@@ -102,6 +106,54 @@ int kept_by(int oclass, int path, Number number) {
     }
 
     return kFree;
+}
+
+// ---- Freed of their ground ----
+
+// A kind that hunts anywhere once the numbers that tie it to its ground are taken out of its data.
+struct Freed {
+    int oclass;
+    std::uint32_t bytes;                 // The least data it has.
+    std::array<std::uint32_t, 7> none;   // s32s that become -1; 0 ends.
+    std::array<std::uint32_t, 2> homes;  // Places that become where it comes; 0 ends.
+    std::uint32_t sight;                 // f32: how far it sees without an area, 0 for no such number;
+    std::uint32_t lead;                  // and the place it walks to with nobody in sight, 0 for none.
+};
+
+inline constexpr float kSight = 30.0f;  // At least this far.
+
+inline constexpr Freed kFreed[] = {
+    // Swamp Beast: its areas to see by, its chase and jump paths, its movement's and its fall's path.
+    {2466, 0x3A0, {0x390, 0x394, 0x398, 0x30C, 0x364, 0x14C, 0xDC}, {0x200, 0}, 0x388, 0x200},
+    {2501, 0x35C, {0x320, 0x328}, {0x340, 0x350}, 0, 0},  // Brute: its route, and the squad it calls.
+    {2638, 0x2EC, {0x210, 0x218}, {0x2E0, 0}, 0, 0},      // Chickenbot: its target and its area.
+};
+
+inline const Freed* freed(int oclass) {
+    const auto it = std::find_if(std::begin(kFreed), std::end(kFreed), [&](const Freed& one) {
+        return one.oclass == oclass;
+    });
+    return it != std::end(kFreed) ? &*it : nullptr;
+}
+
+// How one that waits in its own way (under water, in a drop ship, on the way in) starts to fight.
+struct Wake {
+    bool now = false;
+    int state = 0;
+    int behavior = 0;
+};
+
+inline Wake wake(int oclass, int state, int behavior) {
+    switch (oclass) {
+        case 2466:  // In the water (to 2), or led by a path that it is taken away at the end of.
+            return {behavior < 3 || (behavior == 3 && state >= 6), 1, 3};
+        case 2501:
+            return {state >= 13 && state <= 22 && state != 16, 1, 0};
+        case 2638:
+            return {state == 13, 9, 2};
+        default:
+            return {};
+    }
 }
 
 // How far Ratchet may be from where the level put an enemy for it to be sent to him; one that keeps

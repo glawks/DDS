@@ -63,6 +63,8 @@ constexpr int kTrianglesMost = 65536;
 constexpr float kFlat = 0.7f;        // The least a floor's normal points up.
 constexpr float kEyeHeight = 1.0f;   // Of the lines that look for walls.
 constexpr float kDeepest = 6.0f;     // How far under an enemy its floor may be.
+constexpr float kRoomWide = 1.6f;    // An enemy comes where this much all round it is free,
+constexpr float kRoomHigh = 2.5f;    // and this much over it: times its size for a special one.
 constexpr int kSpotTries = 48;       // For one enemy, the first half out of the picture,
 constexpr int kTriesPerTick = 2;     // spread over ticks so that no frame waits for them.
 constexpr float kHomeReach = 1.5f;   // A place in an enemy's data this near its own is its home.
@@ -124,6 +126,7 @@ struct Reserve {
     std::vector<Piece> pieces;  // Itself first.
     Place home;                 // Its original's place.
     Place at;                   // Its own.
+    const Freed* freed = nullptr;  // How it is let go of its ground, if it can be.
     bool bound = false;         // It keeps to its own ground,
     int kept_by = kFree;        // and by what (reinforcements.h).
 };
@@ -139,6 +142,7 @@ struct Sent {
     std::uint8_t state = 0;  // Its own state as it came,
     bool stirred = false;    // which has changed since.
     bool near = true;        // It belongs near there: else how it does says nothing of its kind.
+    std::uint32_t lead = 0;  // The place in its data that it walks to, kept at Ratchet; 0 for none.
 };
 
 // An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
@@ -217,9 +221,10 @@ struct State {
     bool asked_wave = false;       // One from the menu is due or here: anyone held may come.
     bool told_asked = false;       // Why it can't yet is told.
     bool told_floor = false;       // That he stands on nothing too, for this enemy.
-    std::array<int, 6> refused{};  // The spots that were no good for this enemy, by Way,
+    std::array<int, 7> refused{};  // The spots that were no good for this enemy, by Way,
     std::vector<openrac_collision_triangle> ground;  // The last look at the collision,
-    int triangles = 0;             // this many of it.
+    int triangles = 0;             // this many of it, and after them the crates', doors' and others'
+    int solids = 0;                // up to here.
     int ground_wait = 0;           // Ticks until the next, while he stands on nothing.
     std::uint32_t ground_for = 0;  // The enemy to be sent that the look was for, 0 for anything else.
     float send_height = 0.0f;      // How high over its floor it was,
@@ -239,6 +244,7 @@ struct State {
         std::uint32_t block = 0;  // Where its health is, 0 when unknown.
         double full = 0.0;        // The most it had,
         double health = 0.0;      // and has now.
+        Stamina stamina{};
     };
 
     HealthBar bar;             // Of this one:
@@ -302,8 +308,11 @@ std::uint32_t at(std::uint32_t address) {
     return state().mod->relocate(address);
 }
 
+// The game's memory, or the port's room with the copies' data.
 bool in_ram(std::uint32_t address, std::uint32_t size) {
-    return address != 0 && address < kRamSize && size <= kRamSize - address;
+    return (address != 0 && address < kRamSize && size <= kRamSize - address)
+           || (address >= kPortRoom && address - kPortRoom < kPortRoomSize
+               && size <= kPortRoomSize - (address - kPortRoom));
 }
 
 std::uint32_t hero_moby() {
@@ -459,8 +468,8 @@ void enemy_hit(std::uint32_t moby) {
     }
 }
 
-const State::OneSpecial* special_at(std::uint32_t moby) {
-    for (const State::OneSpecial& one : state().specials) {
+State::OneSpecial* special_at(std::uint32_t moby) {
+    for (State::OneSpecial& one : state().specials) {
         if (one.moby == moby && one.oclass == moby_class(moby)) {
             return &one;
         }
@@ -549,12 +558,20 @@ void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
         scale /= values.lone_health;
     }
 
-    if (const State::OneSpecial* special = special_at(victim)) {
+    State::OneSpecial* special = special_at(victim);
+
+    if (special != nullptr) {
         scale /= kSpecialKinds[special->kind].health;
     }
 
     if (values.gun_damage != 1.0 && from_gun(read<std::uint32_t>(request + kHitSource))) {
         scale *= values.gun_damage;
+    }
+
+    const float damage = read<float>(request + kHitDamage);
+
+    if (special != nullptr && special->full > 0.0 && damage > 0.0f) {
+        scale = special->stamina.take(damage * scale / special->full) * special->full / damage;
     }
 
     if (scale == 1.0) {
@@ -563,7 +580,6 @@ void post_hit(Original original, std::uint32_t victim, std::uint32_t request) {
     }
 
     // Put back after: the game may post the same request to the next victim.
-    const float damage = read<float>(request + kHitDamage);
     write<float>(request + kHitDamage, static_cast<float>(damage * scale));
     original(victim, request);
     write<float>(request + kHitDamage, damage);
@@ -846,10 +862,10 @@ void watch(std::uint32_t moby) {
     }
 }
 
-// Twice a second: how many enemies are in a fight with Ratchet.
-void look_around(const Place& hero) {
+// Twice a second: how many enemies are in a fight with Ratchet. False in between.
+bool look_around(const Place& hero) {
     if (--state().look_ticks > 0) {
-        return;
+        return false;
     }
 
     state().look_ticks = ticks(kLookSeconds);
@@ -868,6 +884,8 @@ void look_around(const Place& hero) {
         state().engaged +=
             one.foe.look(flat_distance(now, hero), now.z - hero.z, went < kPutThere ? went : 0.0f);
     }
+
+    return true;
 }
 
 void hold(const Reserve::Piece& piece) {
@@ -900,11 +918,20 @@ int move_reserve(const Reserve& reserve, const Place& to) {
         write<float>(piece.moby + kMobyPosition, was.x - kParked + to.x - reserve.at.x);
         write<float>(piece.moby + kMobyPosition + 4u, was.y + to.y - reserve.at.y);
         write<float>(piece.moby + kMobyPosition + 8u, was.z + to.z - reserve.at.z);
+
+        // The ball it is drawn and hit by was left behind when it was parked.
+        if (read<float>(piece.moby + kMobySphere + 12u) > 0.0f) {
+            const float moved[3] = {to.x - reserve.at.x, to.y - reserve.at.y, to.z - reserve.at.z};
+
+            for (std::uint32_t i = 0; i < 3u; ++i) {
+                const std::uint32_t at = piece.moby + kMobySphere + 4u * i;
+                write<float>(at, read<float>(at) + moved[i] * kSphereUnits);
+            }
+        }
+
         const auto data = read<std::uint32_t>(piece.moby + kMobyPvars);
 
-        // The game keeps places in sixteen bytes, on a multiple of sixteen.
-        for (std::uint32_t off = 0; in_ram(data, piece.bytes) && off + 16u <= piece.bytes;
-             off += 16u) {
+        for (std::uint32_t off = 0; in_ram(data, piece.bytes) && off + 12u <= piece.bytes; off += 4u) {
             const Place p{
                 read<float>(data + off), read<float>(data + off + 4u), read<float>(data + off + 8u)
             };
@@ -914,6 +941,7 @@ int move_reserve(const Reserve& reserve, const Place& to) {
                 write<float>(data + off + 4u, to.y);
                 write<float>(data + off + 8u, to.z);
                 ++homes;
+                off += 8u;  // Past this place.
             }
         }
     }
@@ -940,6 +968,78 @@ void discard(const Reserve& reserve) {
     }
 }
 
+void put_place(std::uint32_t at, const Place& place) {
+    write<float>(at, place.x);
+    write<float>(at + 4u, place.y);
+    write<float>(at + 8u, place.z);
+}
+
+// How the enemy is let go of its ground, if its kind can be and its data is as expected.
+const Freed* freed_of(const Reserve::Piece& self) {
+    const Freed* how = freed(self.oclass);
+    return how != nullptr && self.bytes >= how->bytes
+                   && in_ram(read<std::uint32_t>(self.moby + kMobyPvars), self.bytes)
+               ? how : nullptr;
+}
+
+Wake wake_of(const Reserve& reserve) {
+    const std::uint32_t moby = reserve.pieces[0].moby;
+    return reserve.freed != nullptr
+               ? wake(reserve.pieces[0].oclass, read<std::uint8_t>(moby + kMobyState),
+                      read<std::uint8_t>(moby + kMobyBehavior))
+               : Wake{};
+}
+
+// Takes what ties it to its ground out of its data, and ends its waiting. After it is moved and shown.
+void free_it(const Reserve& reserve, const Place& to) {
+    const Freed& how = *reserve.freed;
+    const std::uint32_t moby = reserve.pieces[0].moby;
+    const auto data = read<std::uint32_t>(moby + kMobyPvars);
+
+    for (const std::uint32_t off : how.none) {
+        if (off != 0) {
+            write<std::int32_t>(data + off, -1);
+        }
+    }
+
+    for (const std::uint32_t off : how.homes) {
+        if (off != 0) {
+            put_place(data + off, to);
+        }
+    }
+
+    // Also when it is no number.
+    if (how.sight != 0 && !(read<float>(data + how.sight) >= kSight)) {
+        write<float>(data + how.sight, kSight);
+    }
+
+    const Wake up = wake_of(reserve);
+
+    if (!up.now) {
+        return;
+    }
+
+    // As the game's moby_set_state.
+    write<std::uint8_t>(moby + kMobyStateBefore, read<std::uint8_t>(moby + kMobyState));
+    write<std::uint8_t>(moby + kMobyState, static_cast<std::uint8_t>(up.state));
+    write<std::uint8_t>(moby + kMobyBehavior, static_cast<std::uint8_t>(up.behavior));
+    write<std::uint16_t>(moby + kMobyStateTime, 0);
+    write<std::uint8_t>(
+        moby + kMobyStateBits,
+        static_cast<std::uint8_t>(read<std::uint8_t>(moby + kMobyStateBits) & ~kStateStarted)
+    );
+    // One that waited was not to be seen or touched.
+    write<std::uint16_t>(
+        moby + kMobyFlags,
+        static_cast<std::uint16_t>(read<std::uint16_t>(moby + kMobyFlags) & ~kFlagsWaiting)
+    );
+    const auto info = read<std::uint32_t>(moby + kMobyClassInfo);
+
+    if (read<std::uint32_t>(moby + kMobyCollision) == 0 && in_ram(info, kClassCollision + 4u)) {
+        write<std::uint32_t>(moby + kMobyCollision, read<std::uint32_t>(info + kClassCollision));
+    }
+}
+
 int release(const Reserve& reserve, const Place& to, const Place& hero) {
     const int homes = move_reserve(reserve, to);
     write<float>(
@@ -949,6 +1049,13 @@ int release(const Reserve& reserve, const Place& to, const Place& hero) {
     for (const Reserve::Piece& piece : reserve.pieces) {
         write<std::uint16_t>(piece.moby + kMobyFlags, piece.flags);
         write<std::uint32_t>(piece.moby + kMobyCollision, piece.collision);
+    }
+
+    if (reserve.freed != nullptr) {
+        free_it(reserve, to);
+    }
+
+    for (const Reserve::Piece& piece : reserve.pieces) {
         settle(piece.moby);
     }
 
@@ -991,9 +1098,17 @@ void update_bar() {
         for (State::OneSpecial& one : state().specials) {
             const float away = flat_distance(place_of(one.moby), hero);
 
+            const double before = one.health;
+
             if (read_health(one)) {
                 hit = &one;
             }
+
+            one.stamina.step(
+                1.0 / state().disc->ticks_per_second,
+                one.full > 0.0 ? std::max(0.0, before - one.health) / one.full : 0.0,
+                kSpecialKinds[one.kind].seconds
+            );
 
             if (one.moby == state().barred && away < kBarFar) {
                 kept = &one;
@@ -1167,7 +1282,9 @@ void keep_reserves(const std::vector<Copy>& copies) {
         }
 
         reserve.kept_by = ground_keeper(reserve.pieces[0]);
-        reserve.bound = reserve.kept_by != kFree && !state().far_tallies.roams(reserve.pieces[0].oclass);
+        reserve.freed = freed_of(reserve.pieces[0]);
+        reserve.bound = reserve.kept_by != kFree && reserve.freed == nullptr
+                        && !state().far_tallies.roams(reserve.pieces[0].oclass);
         state().reserves.push_back(std::move(reserve));
     }
 }
@@ -1181,21 +1298,29 @@ void count_crowd() {
 
 // The held enemies by kind, and what keeps the first of each to its ground.
 void tell_kinds() {
-    std::map<int, std::pair<int, int>> kinds;  // By class: how many, and the first one's keeper.
+    struct Kind {
+        int count;
+        int kept_by;  // Of the first one.
+        bool freed;
+    };
+
+    std::map<int, Kind> kinds;  // By class.
 
     for (const Reserve& reserve : state().reserves) {
-        ++kinds.try_emplace(reserve.pieces[0].oclass, 0, reserve.kept_by).first->second.first;
+        const Kind fresh{0, reserve.kept_by, reserve.freed != nullptr};
+        ++kinds.try_emplace(reserve.pieces[0].oclass, fresh).first->second.count;
     }
 
     for (const auto& [oclass, kind] : kinds) {
         char by[32];
-        std::snprintf(by, sizeof by, "the number at 0x%X", static_cast<unsigned>(kind.second));
+        std::snprintf(by, sizeof by, "the number at 0x%X", static_cast<unsigned>(kind.kept_by));
         state().mod->info(
-            "held: " + std::to_string(kind.first) + " of class " + std::to_string(oclass) + ", "
-            + (kind.second == kFree     ? "free to roam"
-               : kind.second == kByPath ? "kept to their ground by a path"
-               : kind.second == kByKind ? "kept to their ground by their kind"
+            "held: " + std::to_string(kind.count) + " of class " + std::to_string(oclass) + ", "
+            + (kind.kept_by == kFree     ? "free to roam"
+               : kind.kept_by == kByPath ? "kept to their ground by a path"
+               : kind.kept_by == kByKind ? "kept to their ground by their kind"
                                         : std::string("kept to their ground by ") + by)
+            + (kind.freed && kind.kept_by != kFree ? ", and let go of it when they come" : "")
         );
     }
 }
@@ -1710,9 +1835,10 @@ void look_at_ground(const Place& middle, float reach, float up) {
 
     count = std::clamp(count, 0, static_cast<int>(ground.size()));
     // The mobys' (crates, doors) are not ground to stand on, and most of them go away.
-    const auto end = std::remove_if(ground.begin(), ground.begin() + count, [](const auto& one) {
-        return one.moby != OPENRAC_COLLISION_LEVEL;
+    const auto end = std::partition(ground.begin(), ground.begin() + count, [](const auto& one) {
+        return one.moby == OPENRAC_COLLISION_LEVEL;
     });
+    state().solids = count;
     state().triangles = static_cast<int>(end - ground.begin());
 }
 
@@ -1734,7 +1860,7 @@ bool floor_at(Place& at, float reach, int& surface) {
     return true;
 }
 
-enum class Way { Open, NoFloor, BadGround, Wall, OtherHeight, Taken };
+enum class Way { Open, NoFloor, BadGround, Wall, OtherHeight, Taken, Tight };
 
 // The way from Ratchet's floor `from` out to `far` units along the turn `turn`: floor all along, none
 // that hurts or drowns unless he or the enemy's own `home` is on that kind, and no wall. Its end is put
@@ -2000,8 +2126,8 @@ void tell_refused() {
     std::snprintf(
         text, sizeof text,
         "wave: no open spot near you (%d without floor, %d on bad ground (kind %d), %d behind a wall, "
-        "%d too high or low, %d taken or off its ground)",
-        n[1], n[2], state().refused_ground, n[3], n[4], n[5]
+        "%d too high or low, %d taken or off its ground, %d too tight)",
+        n[1], n[2], state().refused_ground, n[3], n[4], n[5], n[6]
     );
     state().mod->info(text);
 
@@ -2041,9 +2167,16 @@ bool send_one(const Place& hero) {
         // And a little more, for how far he runs meanwhile.
         look_at_ground(hero, kSpotFar + 4.0f, kLevelWith + 6.0f);
         state().ground_for = next.moby;
+
+        // One that waited in the water or on its way stands on the floor.
+        if (wake_of(state().reserves[static_cast<std::size_t>(which)]).now) {
+            state().send_height = 0.0f;
+        }
     }
 
     const float height = state().send_height;
+    const int special = state().pacer.sent() == 0 ? state().next_special : -1;
+    const float size = special >= 0 ? std::max(1.0f, static_cast<float>(kSpecialKinds[special].size)) : 1.0f;
     const int home_surface = state().send_surface;
 
     // In the air, over a gap, on a lift: once he stands on the level again.
@@ -2097,6 +2230,14 @@ bool send_one(const Place& hero) {
             way = Way::Taken;
         }
 
+        const float place[3] = {spot.x, spot.y, spot.z};
+
+        if (way == Way::Open
+            && !room_for(state().ground.data(), state().solids, state().triangles, place, kRoomWide * size,
+                         kRoomHigh * size, kFlat)) {
+            way = Way::Tight;
+        }
+
         if (way != Way::Open) {
             ++state().refused[static_cast<std::size_t>(way)];
             continue;
@@ -2109,7 +2250,8 @@ bool send_one(const Place& hero) {
         const Reserve::Piece& self = reserve.pieces[0];
         state().sent.push_back({self.moby, self.oclass, spot, ticks(kReportSeconds),
                                 flat_distance(spot, hero), false,
-                                read<std::uint8_t>(self.moby + kMobyState), false, near});
+                                read<std::uint8_t>(self.moby + kMobyState), false, near,
+                                reserve.freed != nullptr ? reserve.freed->lead : 0u});
         state().spot_turn = std::fmod(state().spot_turn + 0.27f, 1.0f);
 
         if (state().pacer.sent() == 0) {
@@ -2145,6 +2287,17 @@ bool send_one(const Place& hero) {
     }
 
     return false;
+}
+
+// Those sent that would stay where they came come to Ratchet instead: where they walk to with nobody in
+// sight is kept at him. Twice a second, with look_around.
+void lead_sent(const Place& hero) {
+    for (const Sent& sent : state().sent) {
+        if (sent.lead != 0 && still_there(sent.moby, sent.oclass)
+            && std::fabs(read<float>(sent.moby + kMobyPosition + 8u) - hero.z) < kLevelWith) {
+            put_place(read<std::uint32_t>(sent.moby + kMobyPvars) + sent.lead, hero);
+        }
+    }
 }
 
 void report_sent(const Place& hero) {
@@ -2302,7 +2455,11 @@ void update_waves() {
 
     const Place hero = place_of(moby);
     report_sent(hero);
-    look_around(hero);
+
+    if (look_around(hero)) {
+        lead_sent(hero);
+    }
+
     state().pace_chance = std::fmod(state().pace_chance + 0.6180339887, 1.0);
 
     Pacer::Now now;
@@ -2437,8 +2594,13 @@ void update_display() {
     }
 }
 
+bool rank_waits() {
+    return state().incoming_ticks > 0 && state().bar.on();
+}
+
 void update_rank() {
-    if (state().rank_ticks > 0) {
+    // It waits while a special enemy is announced: the health bar takes its room.
+    if (state().rank_ticks > 0 && !rank_waits()) {
         --state().rank_ticks;
     }
 
@@ -2513,9 +2675,14 @@ void draw_rank(void*, const openrac_overlay* overlay) {
         const double alpha = std::min(left, kRankSeconds - left) / kFadeSeconds;
         const char* head =
             s.rank_move > 0 ? "RANK UP!" : s.rank_move < 0 ? "RANK DOWN..." : "YOUR RANK";
-        draw_line(*overlay, 62.0f, 11.0f, 0xFFFFFF, alpha, head);
-        draw_line(*overlay, 75.0f, 28.0f, rank.colour, alpha, rank.name);
-        draw_line(*overlay, 107.0f, 12.0f, 0xFFFFFF, alpha, rank.quip);
+        // Under the game's health panel, and under a special enemy's bar.
+        const float y = s.bar.on() ? 108.0f : 68.0f;
+
+        if (!rank_waits()) {
+            draw_line(*overlay, y, 11.0f, 0xFFFFFF, alpha, head);
+            draw_line(*overlay, y + 13.0f, 28.0f, rank.colour, alpha, rank.name);
+            draw_line(*overlay, y + 45.0f, 12.0f, 0xFFFFFF, alpha, rank.quip);
+        }
     } else if (s.rank_shown == RankShown::Always) {
         overlay->text(overlay->context, 21.0f, 425.0f, 12.0f, 0x000000C0, rank.name);
         overlay->text(overlay->context, 20.0f, 424.0f, 12.0f, rank.colour << 8 | 0xE0, rank.name);
@@ -2803,4 +2970,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.10.1", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.0", dds::load)

@@ -33,6 +33,10 @@ inline constexpr Disc kDiscs[] = {
 
 inline constexpr int kItems = 56;
 inline constexpr std::uint32_t kRamSize = 0x02000000u;
+// Past the game's memory: where OpenRAC keeps the data of the copies it makes, when it is over the 0x80
+// bytes of a spawned moby (openrac_guest_static_site: all of this is there to read, used or not).
+inline constexpr std::uint32_t kPortRoom = 0xE0200000u;
+inline constexpr std::uint32_t kPortRoomSize = 0x00400000u;
 
 inline constexpr std::uint32_t kHeroHeld = 0x1248u;    // s32: the item in hand.
 inline constexpr std::uint32_t kHeroMoby = 0x2290u;    // u32: his moby.
@@ -53,13 +57,21 @@ inline constexpr std::uint32_t kPvarsMost = 0x800u;     // this long at most,
 inline constexpr std::uint32_t kSpawnedPvars = 0x80u;   // and this for one the game spawned.
 inline constexpr std::uint32_t kMobyParent = 0xB8u;     // u32: the moby it was made for.
 inline constexpr std::uint32_t kMobyClass = 0xAAu;      // u16.
+inline constexpr std::uint32_t kMobySphere = 0x0u;      // f32 x, y, z, radius: what it is drawn and hit by,
+inline constexpr float kSphereUnits = 1024.0f;          // in this many to a unit.
 inline constexpr std::uint32_t kMobyPosition = 0x10u;   // f32 x, y, z.
 inline constexpr std::uint32_t kMobyState = 0x20u;      // u8:
 inline constexpr std::uint8_t kStateGone = 0x80u;       // from here on it is not there.
+inline constexpr std::uint32_t kMobyStateBefore = 0x94u;  // u8: the last one,
+inline constexpr std::uint32_t kMobyBehavior = 0x95u;   // u8: and what its class does with it;
+inline constexpr std::uint32_t kMobyStateTime = 0x96u;  // u16: frames in it,
+inline constexpr std::uint32_t kMobyStateBits = 0xBEu;  // u8: and these, cleared by a new one.
+inline constexpr std::uint8_t kStateStarted = 0x3u;
 inline constexpr std::uint32_t kMobyInView = 0x31u;     // u8: drawn last frame.
 inline constexpr std::uint32_t kMobyFlags = 0x34u;      // u16:
 inline constexpr std::uint16_t kFlagHidden = 0x1u;      // not drawn,
 inline constexpr std::uint16_t kFlagNoUpdate = 0x2u;    // left out of the game's list to run,
+inline constexpr std::uint16_t kFlagsWaiting = 0x81u;   // hidden in a drop ship or water (OpenRAC Commando),
 inline constexpr std::uint16_t kFlagsTarget = 0x5000u;  // aimed at, and hit.
 inline constexpr std::uint32_t kMobyCollision = 0x98u;  // u32: its shape, 0 for none.
 inline constexpr std::uint16_t kFlagHasBlocks = 0x20u;  // its data starts with pointers to blocks,
@@ -71,6 +83,7 @@ inline constexpr std::uint32_t kMovePath = 0x3Cu;      // whose s32 here is the 
 inline constexpr std::uint32_t kMobyScale = 0x2Cu;      // f32.
 inline constexpr std::uint32_t kMobyBolts = 0xB4u;      // s16: what it drops.
 inline constexpr std::uint32_t kMobyYaw = 0xF8u;        // f32.
+inline constexpr std::uint32_t kClassCollision = 0x10u;  // u32 in the class record.
 inline constexpr std::uint32_t kClassKind = 0x46u;      // s16 in the class record: 5 an enemy.
 inline constexpr std::int16_t kKindEnemy = 5;
 

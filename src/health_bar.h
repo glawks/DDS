@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The health bar of a special enemy, near the top of the picture: glass and angles, as the game's own
-// weapon panel. No game memory here, so it can be tested, and looked at, alone.
+// The health bar of a special enemy, under the game's own health panel at the top of the picture: glass
+// and angles, as its weapon panel. No game memory here, so it can be tested, and looked at, alone.
 
 #pragma once
 
@@ -132,7 +132,7 @@ public:
                | static_cast<std::uint32_t>(std::lround(255.0 * std::clamp(alpha * m_alpha, 0.0, 1.0)));
     }
 
-    static constexpr float kFoot = 60.0f;  // Where the lean starts.
+    static constexpr float kFoot = 96.0f;  // Where the lean starts.
     static constexpr float kLean = 0.55f;
 
 private:
@@ -158,7 +158,7 @@ inline void draw_health_bar(const openrac_overlay& o, const HealthBar& bar, int 
     }
 
     constexpr std::uint32_t kGlass = 0x16324A, kEdge = 0x8FD0F0, kDark = 0x050A12;
-    constexpr float kX0 = 150.0f, kX1 = 358.0f, kY0 = 49.0f, kY1 = 59.0f;
+    constexpr float kX0 = 150.0f, kX1 = 358.0f, kY0 = 85.0f, kY1 = 95.0f;
     const Slants s(o, white, bar.alpha);
 
     if (bar.known) {
@@ -210,7 +210,7 @@ inline void draw_health_bar(const openrac_overlay& o, const HealthBar& bar, int 
     }
 
     // The name over its middle, edged so that it reads on anything.
-    constexpr float kHigh = 13.0f, kTop = 32.0f;
+    constexpr float kHigh = 13.0f, kTop = 68.0f;
     const float x = 256.0f - o.text_width(o.context, kHigh, bar.name) / 2.0f;
 
     for (const float dx : {-0.7f, 0.7f}) {
