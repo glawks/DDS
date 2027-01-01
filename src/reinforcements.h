@@ -65,6 +65,10 @@ inline constexpr Kin kKin[] = {
     {2952, Fit::ByNumbers, {0x444}},                              // Grulch: sees by distance
     {2921, Fit::ByNumbers, {0x240, 0x270}},                       // Protopet
     {3809, Fit::ByNumbers, {0x360, 0x374, 0x37C, 0x380}},         // Receiver Bot
+    // Copies of these did not wake beside their originals. They are freed below; nobody has seen it yet.
+    {2502, Fit::Unread, {}},                                      // Tabora's Spitting Dune Crawler
+    {3747, Fit::Unread, {}},                                      // Boldan, Snivelak: Elite Henchman
+    {3748, Fit::Unread, {}},                                      // and Brute, Class II
 };
 
 inline const Kin* kin_of(int oclass) {
@@ -114,21 +118,40 @@ int kept_by(int oclass, int path, Number number) {
 struct Freed {
     int oclass;
     std::uint32_t bytes;                 // The least data it has.
-    std::array<std::uint32_t, 9> none;   // s32s that become -1; 0 ends.
-    std::uint32_t zero;                  // And one that becomes 0, 0 for none.
-    std::array<std::uint32_t, 2> homes;  // Places that become where it comes; 0 ends.
-    std::uint32_t sight;                 // f32: how far it sees without an area, 0 for no such number;
-    std::uint32_t lead;                  // and the place it walks to with nobody in sight, 0 for none.
+    std::array<std::uint32_t, 18> none;  // s32s that become -1; 0 ends.
+    std::array<std::uint32_t, 9> zero;   // And those that become 0; 0 ends.
+    std::array<std::uint32_t, 3> homes;  // Places that become where it comes; 0 ends.
+    std::array<std::uint32_t, 2> sight;  // f32s: how far it sees without an area; 0 ends.
+    std::uint32_t lead;                  // The place it walks to with nobody in sight, 0 for none.
+    std::uint32_t ground = 0;            // f32: the height of its ground, 0 for none.
+    std::uint32_t chase = 0;             // s32: frames it goes on hunting unseen, 0 for none;
+    std::uint32_t alarm = 0;             // and the u8 that is 3 for one that attacks at once.
 };
+
+inline constexpr int kChase = 3600;
+inline constexpr int kAlarm = 3;
 
 inline constexpr float kSight = 30.0f;  // At least this far.
 
 inline constexpr Freed kFreed[] = {
     // Swamp Beast: its areas to see by, its start, chase and jump paths, its movement's and its fall's
     // path, where it walks off to; and whether it starts as if jumping.
-    {2466, 0x3A0, {0x390, 0x394, 0x398, 0x308, 0x30C, 0x364, 0x14C, 0xDC, 0x380}, 0x374, {0x200, 0}, 0x388, 0x200},
-    {2501, 0x35C, {0x320, 0x328}, 0, {0x340, 0x350}, 0, 0},  // Brute: its route, and the squad it calls.
-    {2638, 0x2EC, {0x210, 0x218}, 0, {0x2E0, 0}, 0, 0},      // Chickenbot: its target and its area.
+    {2466, 0x3A0, {0x390, 0x394, 0x398, 0x308, 0x30C, 0x364, 0x14C, 0xDC, 0x380}, {0x374}, {0x200}, {0x388}, 0x200},
+    {2501, 0x35C, {0x320, 0x328}, {}, {0x340, 0x350}, {}, 0},  // Brute: its route, and the squad it calls.
+    {2638, 0x2EC, {0x210, 0x218}, {}, {0x2E0}, {}, 0},       // Chickenbot: its target and its area.
+    // From rac2-decomp alone (guard.h, guard_init_check, guard_update; crawler.h, UpdateTaboraChaseEnemyAI).
+    // Elite Henchman: its areas, points and paths, whom it hides or walks behind, rides on and calls;
+    // and that it hides, waits to be called, rides, plays or patrols.
+    {3747, 0x380, {0x230, 0x234, 0x25C, 0x260, 0x268, 0x270, 0x274, 0x290, 0x298, 0x29C, 0x2AC, 0x2B0, 0x2B4,
+                   0x2C0, 0x2D4, 0x360, 0x364, 0x36C},
+     {0x248, 0x24C, 0x27C, 0x294, 0x2A8, 0x2BC, 0x2C4, 0x2D0}, {0x370}, {0x238, 0x23C}, 0},
+    // Brute, Class II: the same.
+    {3748, 0x370, {0x230, 0x234, 0x264, 0x268, 0x278, 0x27C, 0x294, 0x29C, 0x2A0, 0x2AC, 0x2B0, 0x2B4,
+                   0x350, 0x354, 0x35C},
+     {0x248, 0x24C, 0x284, 0x28C, 0x298, 0x2A8, 0x2BC, 0x2C8}, {0x360}, {0x238, 0x23C}, 0},
+    // Crawler: the volumes it sees by, its paths, whom it waits for; and the wait before it digs itself out.
+    {2502, 0x490, {0x400, 0x404, 0x410, 0x414, 0x418, 0x41C, 0x420, 0x424, 0x428, 0x42C, 0x468},
+     {0x440}, {0x210, 0x3E0, 0x3F0}, {}, 0, 0x434, 0x448, 0x40C},
 };
 
 inline const Freed* freed(int oclass) {
@@ -143,6 +166,7 @@ struct Wake {
     bool now = false;
     int state = 0;
     int behavior = 0;
+    bool show = false;  // It and its parts may have been made neither to be seen nor hit.
 };
 
 inline Wake wake(int oclass, int state, int behavior) {
@@ -156,6 +180,12 @@ inline Wake wake(int oclass, int state, int behavior) {
             return {state >= 13 && state <= 22 && state != 16, 1, 0};
         case 2638:
             return {state == 13, 9, 2};
+        case 3747:
+            return {true, 0, 0, true};  // Set up anew.
+        case 3748:
+            return {state != 0, 1, 0, true};  // Not anew: that makes it a second gun.
+        case 2502:
+            return {state >= 1 && state <= 5, 3, 0};
         default:
             return {};
     }
@@ -167,6 +197,12 @@ inline constexpr float kRoamsNear = 80.0f;
 inline constexpr float kBoundNear = 30.0f;
 inline constexpr float kRoamsLevel = 15.0f;  // The same, up or down.
 inline constexpr float kBoundLevel = 8.0f;
+
+// Whether to hold copies of a kind whose copies failed where the level put them: only with All possible,
+// and only when it is known what to do to them. The Protopets and Receiver Bots fight on other levels.
+inline bool worth_a_try(int oclass, bool all) {
+    return all && (freed(oclass) != nullptr || oclass == 2921 || oclass == 3809);
+}
 
 // ---- How they did ----
 

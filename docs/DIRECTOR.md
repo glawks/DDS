@@ -140,13 +140,13 @@ The log has a `pace:` line for each change of phase.
 No OpenRAC call known to us makes a live enemy in the middle of a level. The way round it:
 
 1. As the level loads (or the player respawns), the mod makes up to two spare copies of each enemy
-   that can be copied and held, 48 at most. Extras and spares together stay within the number of copies
-   tested for that enemy.
+   that can be copied and held, 48 at most. 16 of them are made before the extras, which would fill a crowded level. Extras stay
+   within the number of copies tested for that enemy; the spares, which do not run, may be one more.
 2. It holds them out of the game: not run, not drawn, no collision, not a target, and 2000 units away, so
    that a squad that picks its member nearest to Ratchet does not pick one that never moves.
 3. For a wave it picks held enemies whose original stands near the player (see the registry below) and at
    about the same height, moves them to a spot 9 to 18 units away, rewrites the home positions kept in their
-   data, and lets them go. An enemy that has lost a part by then is taken away instead.
+   data, lowers the height below which a hit kills them, and lets them go. An enemy that has lost a part by then is taken away instead.
 
 Collision is read as triangles (`collision_triangles`) and the lines are tested in `src/ground.h`: OpenRAC's
 `collision_line` answers nothing for this game, which is why no wave or drop could come before 0.10.1.
@@ -174,6 +174,11 @@ each kind that is copied, where those numbers are. As a copy is held, they are r
 | Free: none of its numbers names a path or area | within 80 units of its original, and 15 up or down | anywhere valid |
 | Keeps to its ground: at least one does, or its code needs one | within 30 units, and 8 up or down | within 30 units of its original |
 | Part of its place, or its code not understood | never (the second kind with All possible) | |
+
+Some kinds did not wake when they were copied beside their originals (`kNoCopy` in `src/game.h`). With All
+possible, those that the mod knows how to wake (2502 Spitting Dune Crawler, 3747 Elite Henchman, 3748 Brute,
+Class II), and two that fight on other levels (2921 Protopet, 3809 Receiver Bot), are held for the waves only.
+This comes from reading the decomp; nobody has seen it in the game yet.
 
 `kFreed` in the same file lists kinds that are let go when they come (2466 Swamp Beast, 2501 Brute, 2638
 Chickenbot): the numbers that tie them become -1, which their code takes as "no area" and then sees by

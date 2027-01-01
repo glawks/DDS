@@ -414,7 +414,10 @@ int main() {
     // Let go of their ground: every kind is one that can be sent, all it changes is in its data, and it
     // starts to fight from where it waits, but not once it fights or dies.
     for (const Freed& one : kFreed) {
-        CHECK(may_be_sent(one.oclass, false) && freed(one.oclass) == &one && one.lead + 12 <= one.bytes);
+        CHECK(may_be_sent(one.oclass, true) && freed(one.oclass) == &one && one.lead + 12 <= one.bytes);
+        CHECK(one.ground + 4 <= one.bytes && one.chase + 4 <= one.bytes && one.alarm < one.bytes);
+        for (std::uint32_t at : one.zero) CHECK(at + 4 <= one.bytes);
+        for (std::uint32_t at : one.sight) CHECK(at + 4 <= one.bytes);
         for (std::uint32_t at : one.none) CHECK(at + 4 <= one.bytes);
         for (std::uint32_t at : one.homes) CHECK(at + 12 <= one.bytes);
     }
@@ -422,6 +425,11 @@ int main() {
     CHECK(wake(2466, 0, 0).now && wake(2466, 0, 1).now && wake(2466, 0, 1).behavior == 0 && wake(2466, 7, 3).now && !wake(2466, 2, 3).now && !wake(2466, 0, 7).now);
     CHECK(wake(2501, 13, 0).now && !wake(2501, 16, 0).now && !wake(2501, 1, 0).now && wake(2638, 13, 0).state == 9);
     CHECK(!wake(2638, 9, 2).now && !wake(2633, 13, 0).now);
+    // Those nobody has seen work wait for All possible, and a Brute of the second kind is not set up twice.
+    for (int oclass : {2502, 3747, 3748}) CHECK(!may_be_sent(oclass, false) && worth_a_try(oclass, true) && !worth_a_try(oclass, false));
+    CHECK(worth_a_try(2921, true) && !worth_a_try(3889, true) && !worth_a_try(4095, true));
+    CHECK(wake(3747, 27, 5).now && wake(3747, 27, 5).state == 0 && !wake(3748, 0, 0).now && wake(3748, 1, 8).show);
+    CHECK(wake(2502, 1, 0).state == 3 && !wake(2502, 0, 0).now && !wake(2502, 8, 0).now);
     // Room to stand: a wall two away, one at one away, a thin post between two lines, a low roof, a
     // slope, and a crate beside it but not under its chin.
     {

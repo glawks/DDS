@@ -64,7 +64,7 @@ std::map<std::string, void*> g_hooks;
 std::vector<std::uint8_t> g_save;
 openrac_frame_fn g_frame, g_on_save;
 void *g_frame_user, *g_save_user;
-int g_copies, g_kills, g_pool_free, g_untested = 9999, g_untested_copies;
+int g_most_pool = 400, g_copies, g_kills, g_pool_free, g_untested = 9999, g_untested_copies;
 int g_far = -1, g_walled = -1;  // One the level puts far from the rest; one with no spot for a copy.
 
 template <class T> T get(std::uint32_t a) { T v; std::memcpy(&v, g_mem + a, sizeof v); return v; }
@@ -403,7 +403,7 @@ void start(int level) {
     frame();
     lay_game();
     g_copies = g_kills = 0;
-    g_pool_free = 400;
+    g_pool_free = g_most_pool;
     CHECK(hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0) == 77);
     g_phase = OPENRAC_PLAY_PLAYING;
     frame();
@@ -718,7 +718,11 @@ int main(int argc, char** argv) {
         CHECK(g_copies == 16 && out() == std::vector<int>{102} && g_killed.size() == 1 && g_killed[0] == 102);
         g_shared = -1;
         start(10000);
-        CHECK(g_copies == 24);  // With the extras, never more than the three that were tested.
+        CHECK(g_copies == 28);  // Those held back come on top of the extras,
+        g_most_pool = 160 + 20;
+        start(10000);
+        CHECK(g_copies == 21 && out().size() == 5 && g_log.find("copies: 0 for the waves refused by OpenRAC; 159") != std::string::npos);  // and first, in a full level.
+        g_most_pool = 400;
         start(0);
         // A part went away while its enemy was held: the rest goes, and what took its slot is let be.
         put<std::uint8_t>(moby_address(500) + kMobyState, 0xFE);
@@ -1019,12 +1023,15 @@ int main(int argc, char** argv) {
             start(0);
             g_restart = again;
             for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x50); put<std::uint8_t>(d + 0x50 + 0x14, 4); put<float>(d + 0x50, 40.0f); put<float>(moby_address(s) + kMobyScale, 1.0f); }
+            // Thrown by a hit, it dies below this: lower where it stands lower.
+            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d + kDataReact, d + 0x60); put<float>(d + 0x60 + kReactLowest, 5.0f); put<std::int32_t>(d + 0x60 + kReactPath, 3); }
             g_asked_special = how == 0 ? 1 : kSpecials;
             while (g_asked_special > 0) g_tick(g_tick_user, 0);
             play(1);
             std::uint32_t m = 0;
             for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[kBerserker].size)) m = moby_address(s);
             CHECK(m != 0);
+            CHECK(near(get<float>(get<std::uint32_t>(m + kMobyPvars) + 0x60 + kReactLowest), 1) && get<std::int32_t>(get<std::uint32_t>(m + kMobyPvars) + 0x60 + kReactPath) == -1);
             g_body = (int)((m - kMobys) / kMobyBytes);
             const float hx = get<float>(kHeroAt + kMobyPosition), hy = get<float>(kHeroAt + kMobyPosition + 4);
             const auto x = [&] { return get<float>(m + kMobyPosition) - hx; };

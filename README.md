@@ -84,7 +84,8 @@ from you, over open floor and behind the camera where there is room.
 Many enemies can only see and fight inside their own part of the level. Swamp Beasts, the Thugs-4-Less
 Brutes and the Megacorp Chickenbots are let go of theirs when they come, so they hunt you anywhere. The others come only while you are
 within 30 units of where the level put them, and come no farther than that from it themselves. A few kinds
-whose code is not understood yet never come, unless **Which enemies** is All possible. This list, in
+whose code is not understood yet never come, unless **Which enemies** is All possible; Tabora,
+Boldan, Snivelak and Grelbin need that for most of theirs. Siberius has none. This list, in
 `src/reinforcements.h`, is from reading the game's code and still has to be checked in play: a kind that
 turns up four times without ever joining the fight is not sent again until you start the game anew.
 

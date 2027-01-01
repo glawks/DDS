@@ -10,6 +10,19 @@ Tested against a pretend game only, like 0.12.0.
   (the time to hit it), two white blinks, and a fast dart at you. Every 4 s at most, from 5 to 16 units off, with
   a clear way and safe floor. As with the Bodyguard: Swamp Beasts only, a hit that knocks it down stops it.
 
+From a log of 0.11.3 on Maktar, Tabora, Todano, Barlow and Grelbin (the fixes themselves are not played yet):
+
+- **Waves on fuller planets.** Todano held no enemies back: the extras were made first, and most likely took all
+  the room. 16 of those for the waves now come first, and the log counts copies that OpenRAC refuses.
+- **Waves on Tabora, Boldan, Snivelak and Grelbin, with Which enemies on All possible.** Their enemies were left
+  out because a copy did not wake beside its original. Spitting Dune Crawlers, Elite Henchmen and Brutes, Class II
+  are now let go of their ground and woken as they come; Grelbin's Protopets and Receiver Bots, which work on
+  other planets, are tried. A kind that only stands there four times is given up.
+- **Sent enemies no longer die of their first hit.** A hit kills an enemy that is below the height of its own
+  ground, and that height did not move along with it. Most likely why a Bodyguard on Maktar fell after 2 hits.
+
+Still none: Siberius, whose two robots OpenRAC never copies, and the ship levels.
+
 ## 0.12.0
 
 Seen in the real game with 0.11.3 (Oozla, Lancer): hits on ordinary and special enemies take what they should, and

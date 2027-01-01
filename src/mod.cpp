@@ -44,6 +44,7 @@ constexpr float kLoneDistance = 15.0f;
 // The enemies held back for the waves: at most this many in a level, and of each enemy.
 constexpr int kReservesMost = 48;
 constexpr int kReservesEach = 2;
+constexpr int kReservesFirst = 16;  // Made before the extra enemies.
 
 // The most enemies watched for who is in a fight.
 constexpr std::size_t kWatched = 256;
@@ -1048,6 +1049,18 @@ Wake wake_of(const Reserve& reserve) {
                : Wake{};
 }
 
+// Where a block that its data points to is, 0 when it has none, or not `bytes` of it.
+std::uint32_t block_of(const Reserve::Piece& self, std::uint32_t pointer, std::uint32_t bytes) {
+    const auto data = read<std::uint32_t>(self.moby + kMobyPvars);
+
+    if ((self.flags & kFlagHasBlocks) == 0 || self.bytes < pointer + 4u || !in_ram(data, self.bytes)) {
+        return 0;
+    }
+
+    const auto at = read<std::uint32_t>(data + pointer);
+    return at >= data && at + bytes <= data + self.bytes ? at : 0u;
+}
+
 // Takes what ties it to its ground out of its data, and ends its waiting. After it is moved and shown.
 void free_it(const Reserve& reserve, const Place& to) {
     const Freed& how = *reserve.freed;
@@ -1060,8 +1073,29 @@ void free_it(const Reserve& reserve, const Place& to) {
         }
     }
 
-    if (how.zero != 0) {
-        write<std::int32_t>(data + how.zero, 0);
+    for (const std::uint32_t off : how.zero) {
+        if (off != 0) {
+            write<std::int32_t>(data + off, 0);
+        }
+    }
+
+    // Where it may walk, and where a hit may throw it.
+    for (const auto& [block, path] : {std::pair{kDataMove, kMovePath}, std::pair{kDataReact, kReactPath}}) {
+        if (const std::uint32_t at = block_of(reserve.pieces[0], block, path + 4u)) {
+            write<std::int32_t>(at + path, -1);
+        }
+    }
+
+    if (how.ground != 0) {
+        write<float>(data + how.ground, to.z);
+    }
+
+    if (how.chase != 0) {
+        write<std::int32_t>(data + how.chase, kChase);
+    }
+
+    if (how.alarm != 0) {
+        write<std::uint8_t>(data + how.alarm, static_cast<std::uint8_t>(kAlarm));
     }
 
     for (const std::uint32_t off : how.homes) {
@@ -1071,8 +1105,10 @@ void free_it(const Reserve& reserve, const Place& to) {
     }
 
     // Also when it is no number.
-    if (how.sight != 0 && !(read<float>(data + how.sight) >= kSight)) {
-        write<float>(data + how.sight, kSight);
+    for (const std::uint32_t off : how.sight) {
+        if (off != 0 && !(read<float>(data + off) >= kSight)) {
+            write<float>(data + off, kSight);
+        }
     }
 
     const Wake up = wake_of(reserve);
@@ -1100,10 +1136,33 @@ void free_it(const Reserve& reserve, const Place& to) {
     if (read<std::uint32_t>(moby + kMobyCollision) == 0 && in_ram(info, kClassCollision + 4u)) {
         write<std::uint32_t>(moby + kMobyCollision, read<std::uint32_t>(info + kClassCollision));
     }
+
+    // As its own code does when it is called.
+    for (const Reserve::Piece& piece : reserve.pieces) {
+        if (up.show) {
+            write<std::uint16_t>(
+                piece.moby + kMobyFlags,
+                static_cast<std::uint16_t>(
+                    (read<std::uint16_t>(piece.moby + kMobyFlags) & ~(kFlagHidden | kFlagNoAnim)) | kFlagIsTarget
+                )
+            );
+        }
+    }
+}
+
+// A hit that throws an enemy kills it below a height that its kind sets as it starts, 1 under its own
+// ground: one sent lower down died of its first hit. As much lower now as it stands lower, and some for its moves.
+void lower_floor(const Reserve::Piece& self, float down) {
+    const std::uint32_t at = block_of(self, kDataReact, kReactLowest + 4u);
+
+    if (at != 0 && std::isfinite(read<float>(at + kReactLowest)) && down > 0.0f) {
+        write<float>(at + kReactLowest, read<float>(at + kReactLowest) - down);
+    }
 }
 
 int release(const Reserve& reserve, const Place& to, const Place& hero) {
     const int homes = move_reserve(reserve, to);
+    lower_floor(reserve.pieces[0], std::max(reserve.at.z, reserve.home.z) - to.z + kLevelWith + 1.0f);
     write<float>(
         reserve.pieces[0].moby + kMobyYaw, std::atan2(hero.y - to.y, hero.x - to.x)
     );
@@ -1462,6 +1521,7 @@ void set_enemy_count(int level) {
     struct Enemy {
         int slot;
         int most;  // Copies, 0 for an enemy that may only be left out.
+        int held;  // The same with those held back for the waves, which do nothing until they come.
         int group;
         Place home;
     };
@@ -1514,33 +1574,35 @@ void set_enemy_count(int level) {
         }
 
         const int most = entry != nullptr ? entry->most : no_copy(level, moby.oclass) ? 0 : 1;
-        enemies.push_back({moby.slot, most, moby_group(moby.slot),
+        const int held = most > 0 ? most + 1 : worth_a_try(moby.oclass, state().all_enemies) ? kReservesEach : 0;
+        enemies.push_back({moby.slot, most, held, moby_group(moby.slot),
                            {moby.position[0], moby.position[1], moby.position[2]}});
     }
 
     int made = 0;
     int left_out = 0;
     Accumulator share;
-    std::vector<int> got(enemies.size(), 0);  // Copies of each so far.
+    std::vector<int> got(enemies.size(), 0);  // Copies of each so far,
+    std::vector<int> kept(enemies.size(), 0); // and those of them for the waves.
 
-    // Copies for the waves, each enemy's first before anyone's second. With the extras, no enemy
-    // gets more than were tested.
+    // Copies for the waves, each enemy's first before anyone's second. Some are made before the extras,
+    // which would leave no room for any in a full level.
+    std::vector<Copy> copies;
+    std::vector<bool> holds;
+    int refused = 0;
     int unheld = 0;
     int asleep = 0;
     int unfit = 0;
-    const auto make_reserves = [&] {
-        std::vector<Copy> copies;
-
+    const auto find_reserves = [&] {
         if (!state().waves || in_space()) {
             return;
         }
 
         const Parts parts(mobys);
-        std::vector<bool> holds;
 
         for (const Enemy& enemy : enemies) {
             const int oclass = moby_class(moby_at(enemy.slot));
-            const bool fits = may_be_sent(oclass, state().all_enemies)
+            const bool fits = enemy.held > 0 && may_be_sent(oclass, state().all_enemies)
                               && !state().tallies.given_up(oclass);
             holds.push_back(fits && can_hold(enemy.slot, parts));
             unfit += !fits;
@@ -1549,28 +1611,40 @@ void set_enemy_count(int level) {
                       && (read<std::uint16_t>(moby_at(enemy.slot) + kMobyFlags) & kFlagNoUpdate) != 0;
         }
 
-        for (int round = 0; round < kReservesEach; ++round) {
-            for (std::size_t i = 0; i < enemies.size() && pool_has_room()
-                                    && copies.size() < static_cast<std::size_t>(kReservesMost);
+    };
+    // Up to `most` of them in all, spread over the level.
+    const auto make_reserves = [&](int most) {
+        const auto wanted = static_cast<std::size_t>(std::count(holds.begin(), holds.end(), true));
+        const std::size_t apart = std::max<std::size_t>(1, wanted / static_cast<std::size_t>(most));
+
+        for (std::size_t pass = 0; pass < apart * kReservesEach; ++pass) {
+            std::size_t place = 0;
+
+            for (std::size_t i = 0; i < holds.size() && pool_has_room()
+                                    && copies.size() < static_cast<std::size_t>(most);
                  ++i) {
-                const int copy =
-                    holds[i] && got[i] + round < enemies[i].most
-                        ? api.moby_copy(handle, enemies[i].slot, got[i] + round)
-                        : -1;
+                if (!holds[i] || place++ % apart != pass % apart || got[i] >= enemies[i].held
+                    || kept[i] > static_cast<int>(pass / apart)) {
+                    continue;
+                }
+
+                const int copy = api.moby_copy(handle, enemies[i].slot, got[i]);
 
                 if (copy >= 0) {
                     copies.push_back({copy, moby_at(enemies[i].slot), enemies[i].home});
+                    ++got[i];
+                    ++kept[i];
+                } else {
+                    ++refused;
                 }
             }
         }
-
-        keep_reserves(copies);
     };
 
-    // The easy way they are made first, while every original is there.
-    if (values.fewer_enemies > 0.0) {
-        make_reserves();
-    }
+    find_reserves();
+
+    // The easy way all are made first, while every original is there.
+    make_reserves(values.fewer_enemies > 0.0 ? kReservesMost : kReservesFirst);
 
     if (values.fewer_enemies > 0.0) {
         std::array<int, 256> gone{};
@@ -1613,7 +1687,8 @@ void set_enemy_count(int level) {
         // Everyone's first copy before anyone's second, while there is room.
         for (int index = 0; index < rounds; ++index) {
             for (std::size_t i = 0; i < enemies.size() && pool_has_room(); ++i) {
-                if (index < wanted[i] && api.moby_copy(handle, enemies[i].slot, index) >= 0) {
+                if (index < wanted[i] && got[i] < enemies[i].held
+                    && api.moby_copy(handle, enemies[i].slot, got[i]) >= 0) {
                     ++made;
                     ++got[i];
                 }
@@ -1622,15 +1697,17 @@ void set_enemy_count(int level) {
 
         // Allowed, but with no clear spot beside it (in water, on a ledge).
         for (std::size_t i = 0; i < enemies.size(); ++i) {
-            if (wanted[i] > 0 && got[i] == 0) {
+            if (wanted[i] > 0 && got[i] == kept[i]) {
                 fixed.push_back(enemies[i].slot);
             }
         }
     }
 
     if (values.fewer_enemies <= 0.0) {
-        make_reserves();
+        make_reserves(kReservesMost);
     }
+
+    keep_reserves(copies);
 
     state().own_enemies = static_cast<int>(placed.size());
     state().enemies_now = state().own_enemies + made - left_out;
@@ -1680,6 +1757,17 @@ void set_enemy_count(int level) {
         + std::to_string(asleep) + " not awake yet, the rest share a part), "
         + std::to_string(unfit) + " of kinds that aren't sent"
     );
+    openrac_moby_pool pool{};
+    pool.size = sizeof pool;
+
+    if (refused > 0 || !pool_has_room()) {
+        api.moby_pool_status(handle, &pool);
+        state().mod->info(
+            "copies: " + std::to_string(refused) + " for the waves refused by OpenRAC; "
+            + std::to_string(pool.free) + " of the level's " + std::to_string(pool.capacity) + " spare places left"
+        );
+    }
+
     tell_kinds();
 }
 
