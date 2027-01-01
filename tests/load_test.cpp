@@ -1119,7 +1119,7 @@ int main(int argc, char** argv) {
             g_painted = 0;
             ++g_asked_special;
             g_tick(g_tick_user, 0);
-            play(1);
+            play(2.1);
             CHECK(shows(special.name) && shows(special.quip) && g_painted == 2);
             CHECK(g_rects == 0);  // The bar comes after the announcement, or at the first hit.
             play(5);
@@ -1170,6 +1170,22 @@ int main(int argc, char** argv) {
             }
             CHECK(found == 1);
         }
+        // A special that comes behind him is warned of before it is there, so well before its first move.
+        {
+            const auto again = std::exchange(g_restart, nullptr);
+            start(0);
+            g_restart = again;
+            g_log.clear();
+            g_asked_special = kSpecials;  // The turn stays as it was.
+            while (g_asked_special > 0) g_tick(g_tick_user, 0);
+            int shown = -1, came = -1;
+            for (int i = 0; i < 6 * disc.ticks_per_second; ++i) {
+                frame();
+                if (shown < 0 && shows("WATCH YOUR BACK!")) shown = i;
+                if (came < 0 && told("special: ") == 1) came = i;
+            }
+            CHECK(shown >= 0 && came - shown >= 0.8 * disc.ticks_per_second && came - shown <= 1.5 * disc.ticks_per_second);
+        }
         // The Bodyguard's charge: a warning in place, then past where Ratchet was, hitting him once if he
         // is still there; not through a wall, and not while it is knocked down.
         for (int how = 0; how < 5; ++how) {
@@ -1181,7 +1197,7 @@ int main(int argc, char** argv) {
             // Asked for in turn: two kinds are between one Bodyguard and the next.
             g_asked_special = how == 0 ? 1 : kSpecials;
             while (g_asked_special > 0) g_tick(g_tick_user, 0);
-            play(1);
+            play(2);
             std::uint32_t m = 0;
             for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[kBrute].size)) m = moby_address(s);
             CHECK(m != 0);
@@ -1228,7 +1244,7 @@ int main(int argc, char** argv) {
             for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d + kDataReact, d + 0x60); put<float>(d + 0x60 + kReactLowest, 5.0f); put<std::int32_t>(d + 0x60 + kReactPath, 3); }
             g_asked_special = how == 0 ? 1 : kSpecials;
             while (g_asked_special > 0) g_tick(g_tick_user, 0);
-            play(1);
+            play(2);
             std::uint32_t m = 0;
             for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[kBerserker].size)) m = moby_address(s);
             CHECK(m != 0);
@@ -1263,7 +1279,7 @@ int main(int argc, char** argv) {
             std::uint32_t m = 0;
             g_asked_special = how == 0 ? 1 : kSpecials;  // Asked for in turn: it follows the Intern.
             while (g_asked_special > 0) g_tick(g_tick_user, 0);
-            play(1);
+            play(2);
             CHECK(told("special: RUNAWAY VENDOR") >= 1);
             for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[kCourier].size)) m = moby_address(s);
             CHECK(m != 0);
@@ -1405,7 +1421,12 @@ int main(int argc, char** argv) {
             g_asked = 1;
             g_tick(g_tick_user, 0);
             bool warned = false;
-            for (int i = 0; i < 20 * disc.ticks_per_second; ++i) { frame(); warned |= shows("WATCH YOUR BACK!"); }
+            int first = -1;  // The warning is there before the first that comes from behind is.
+            for (int i = 0; i < 20 * disc.ticks_per_second; ++i) {
+                frame();
+                if (shows("WATCH YOUR BACK!")) warned = true, first = first < 0 ? i : first;
+                if (told(kBehind) > 0 && first >= 0 && first < (1 << 20)) { CHECK(i - first >= 0.8 * disc.ticks_per_second); first = 1 << 20; }
+            }
             const int came = told("wave: enemy "), back = told(kBehind);
             CHECK(came >= 2 && warned == (back > 0));
             CHECK(how == 0 || how == 4 ? back >= 1 && back <= came / 2 : back == 0);
@@ -1556,7 +1577,7 @@ int main(int argc, char** argv) {
             g_asked_special = (special - last + kSpecials - 1) % kSpecials + 1;  // Asked for in turn.
             last = special;
             while (g_asked_special > 0) g_tick(g_tick_user, 0);
-            play(1);
+            play(2);
             for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[special].size * (kind == 2502 ? 1.7f * 0.5f : 1.0f))) m = moby_address(s);
             CHECK(m != 0);
             g_body = (int)((m - kMobys) / kMobyBytes);
@@ -1665,6 +1686,17 @@ int main(int argc, char** argv) {
         put<float>(moby_address(1) + kMobyPosition, 90.0f);
         kill(moby_address(1));
         CHECK(g_orbs == 5);
+        // On Grelbin, with no blue crates, a purple one: a blue one's sound crashed the game (0.22.0). None in a level with neither.
+        for (const int level : {19, 15, 1}) {
+            g_level = level;
+            start(-10000);
+            put<std::int32_t>(disc.hero + kHeroHealth, 1);
+            g_orbs = 0;
+            put<std::uint8_t>(0x6F0000u + kOrbPurple, 9);
+            kill(moby_address(0));
+            CHECK(g_orbs == (level == 1 ? 5 : level == 19 ? 1 : 0));
+            CHECK(get<std::uint8_t>(0x6F0000u + kOrbPurple) == (level == 1 ? 0 : level == 19 ? 1 : 9));
+        }
         g_drops_on = false;
         g_waves = "off";
         g_world = false;

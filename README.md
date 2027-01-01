@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.22.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.23.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
@@ -87,7 +87,7 @@ from you, over open floor and behind the camera where there is room.
 
 Many enemies can only see and fight inside their own part of the level. Swamp Beasts, the Thugs-4-Less
 Brutes, the Megacorp Chickenbots, Tabora's Crawlers and the Protopets are let go of theirs when they come, and the mod keeps
-them after you while you are within 40 units (the Protopets only since 0.22.0, not played yet). The others come only while you are
+them after you while you are within 40 units (the Protopets since 0.22.0). The others come only while you are
 within 30 units of where the level put them, and come no farther than that from it themselves. A few kinds
 whose code is not understood yet never come, unless **Which enemies** is All possible; Tabora,
 Boldan, Snivelak and Grelbin need that for most of theirs. Siberius has none. This list, in
@@ -108,7 +108,8 @@ written as you pause and as you leave a level, so quitting without pausing loses
 left alone, and forgotten after three visits. A file that is spoilt or of another disc is begun anew.
 
 On Harder and Very hard, every other enemy of a wave comes up behind you: 15 to 28 units back along your trail, out of
-the picture, where it can walk straight at you. **WATCH YOUR BACK!** on screen says so as it comes. Where there is no
+the picture, where it can walk straight at you. **WATCH YOUR BACK!** on screen says so a second before it is there, as it does for a special
+enemy that comes from behind you, and for one that starts its charge or dash there. Where there is no
 such place it comes as the others do. On Normal and easier none is sent there on purpose.
 
 A Swamp Beast, Thugs-4-Less Brute, Chickenbot or Crawler of a wave with a wall between you, or that comes no nearer for two seconds, is led to you: round the

@@ -83,8 +83,10 @@ constexpr float kLeadFar = 60.0f;    // One farther than this from him is not le
 constexpr int kCornerMost = 16;      // Squares on the map to the next corner at most.
 constexpr int kRoutesTold = 40;      // Lines on that in a level.
 constexpr int kBackTries = 4;        // Places looked at for one that comes up behind him,
-constexpr double kBackSeconds = 2.0; // the warning that one did,
-constexpr double kBackAgain = 6.0;   // and from one to the next at least.
+constexpr double kBackSeconds = 2.5; // the warning of it,
+constexpr double kBackAgain = 5.0;   // from one to the next at least,
+constexpr double kBackAhead = 1.0;   // and how long it is there before the enemy is.
+constexpr double kBackIn = 0.08;     // It is read at once, not faded in.
 constexpr double kTrailSeconds = 120.0;  // Between lines in the log on the trail.
 constexpr float kTurnsTick = 0.3f;   // How fast one that flees turns: radians a tick.
 constexpr float kNeverThrown = 1e9f; // As many times its health a hit must take to throw it.
@@ -318,7 +320,8 @@ struct State {
     int routes_told = 0;           // Lines in the log in this level.
     int trail_try = 0;             // Of kBackTries, for the enemy to come next.
     int back_ticks = 0;            // Left of the warning,
-    int back_wait = 0;             // and until there may be another.
+    int back_wait = 0;             // until there may be another, and until the one it is about comes.
+    int back_hold = 0;
 
     bool told_none = false;  // The log has why the wave now due does not come.
     int spot_try = 0;        // Of kSpotTries, for the enemy to come next.
@@ -1842,7 +1845,7 @@ void set_enemy_count(int level) {
     state().mapping = false;
     state().map_wait = 0;
     state().map_told = 0.0;
-    state().back_ticks = state().back_wait = 0;
+    state().back_ticks = state().back_wait = state().back_hold = 0;
     state().route_wanted = state().routes_told = 0;
     state().him_map = state().him_point = state().side_map = -1;
     state().sider = 0;
@@ -2455,7 +2458,7 @@ bool arena_limits() {
 }
 
 // Makes `count` health orbs around `at`. Returns how many there were room for.
-int drop_orbs(const Place& at, int count) {
+int drop_orbs(const Place& at, int count, bool purple) {
     void* make = state().mod->api().function(state().disc->make_moby);
     int made = 0;
 
@@ -2491,7 +2494,7 @@ int drop_orbs(const Place& at, int count) {
             orb + kMobyFlags,
             static_cast<std::uint16_t>(read<std::uint16_t>(orb + kMobyFlags) | kOrbFlags)
         );
-        write<std::uint8_t>(data + kOrbPurple, 0);
+        write<std::uint8_t>(data + kOrbPurple, purple ? 1 : 0);
         ++made;
     }
 
@@ -2620,7 +2623,9 @@ void drop_for(std::uint32_t enemy) {
         return;
     }
 
-    const int made = health_drops > 0 ? drop_orbs(floor, clank ? 1 : health_drops * orbs(max_health)) : 0;
+    const Orb orb = orb_of(state().mod->loaded_level());
+    const int due = orbs_made(orb, health_drops <= 0 ? 0 : clank ? 1 : health_drops * orbs(max_health));
+    const int made = due > 0 ? drop_orbs(floor, due, orb == Orb::Purple) : 0;
     std::string guns;
     void* spawn = clank ? nullptr : state().mod->api().function(state().disc->spawn_ammo);
 
@@ -2638,8 +2643,8 @@ void drop_for(std::uint32_t enemy) {
 
     char text[160];
     std::snprintf(
-        text, sizeof text, "drop: %d health orbs of %d, ammo for items%s (health %.0f%%, ammo %.0f%%)",
-        made, health_drops > 0 ? health_drops * orbs(max_health) : 0, guns.empty() ? " none" : guns.c_str(),
+        text, sizeof text, "drop: %d %shealth orbs of %d, ammo for items%s (health %.0f%%, ammo %.0f%%)",
+        made, orb == Orb::Purple ? "purple " : "", due, guns.empty() ? " none" : guns.c_str(),
         100.0 * health, 100.0 * ammo
     );
     state().mod->info(text);
@@ -2829,6 +2834,29 @@ bool check_way(int a, int b) {
     return is == Stretch::Clear;
 }
 
+// Whether the camera looks away from `at`.
+bool out_of_view(const Place& at, const Place& hero) {
+    float eye[3] = {hero.x, hero.y, hero.z};
+    state().mod->camera_position(eye);
+    return behind({hero.x, hero.y, hero.z}, std::atan2(hero.y - eye[1], hero.x - eye[0]), {at.x, at.y, at.z});
+}
+
+void warn_back() {
+    state().back_ticks = ticks(kBackSeconds);
+    state().back_wait = ticks(kBackAgain);
+}
+
+// One is about to come up behind him: says so first. True when it has to wait, as he has to read it.
+bool warn_first() {
+    if (state().back_wait > 0) {
+        return false;
+    }
+
+    warn_back();
+    state().back_hold = ticks(kBackAhead);
+    return true;
+}
+
 // Another enemy due that is to come up behind him: looks at one place on his trail. True once it came.
 bool bring_behind(int which, const Place& floor, const Place& hero, float ahead, float height) {
     auto& s = state();
@@ -2892,16 +2920,16 @@ bool bring_behind(int which, const Place& floor, const Place& hero, float ahead,
         return false;
     }
 
+    if (back && warn_first()) {
+        --s.trail_try;
+        return false;
+    }
+
     bring(which, {at.x, at.y, at.z + height}, hero, near,
           back ? " (behind you, on your trail)" : " (out of sight, on your trail)");
 
     if (!straight) {
         s.sent.back().follow.ask(true);
-    }
-
-    if (back && s.back_wait <= 0) {
-        s.back_ticks = ticks(kBackSeconds);
-        s.back_wait = ticks(kBackAgain);
     }
 
     return true;
@@ -2920,6 +2948,13 @@ bool send_one(const Place& hero) {
 
     if (state().ground_wait > 0) {
         --state().ground_wait;
+        return false;
+    }
+
+    // He has run on meanwhile: looks anew once it may come.
+    if (state().back_hold > 0) {
+        --state().back_hold;
+        state().ground_for = 0;
         return false;
     }
 
@@ -3019,6 +3054,12 @@ bool send_one(const Place& hero) {
         if (way != Way::Open) {
             ++state().refused[static_cast<std::size_t>(way)];
             continue;
+        }
+
+        // A special one makes its move soon after.
+        if (special >= 0 && out_of_view(spot, hero) && warn_first()) {
+            state().spot_try = 0;
+            return false;
         }
 
         spot.z += height;
@@ -3458,6 +3499,12 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         }
 
         charge.start();
+
+        // Also one that got behind him since.
+        if (state().back_ticks <= 0 && out_of_view(here, hero)) {
+            warn_back();
+        }
+
         one.from = at = here;
         one.turn = to_him;
         break;
@@ -4487,7 +4534,7 @@ void draw_rank(void*, const openrac_overlay* overlay) {
 
     if (s.back_ticks > 0 && s.mod->loaded_level() >= 0) {
         const double left = s.back_ticks / static_cast<double>(s.disc->ticks_per_second);
-        const double alpha = std::min(left, kBackSeconds - left) / kFadeSeconds;
+        const double alpha = std::min(left / kFadeSeconds, (kBackSeconds - left) / kBackIn);
         draw_line(*overlay, 186.0f, 15.0f, 0xFF5A3C, alpha, "WATCH YOUR BACK!");
     }
 
@@ -4806,4 +4853,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.22.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.23.0", dds::load)

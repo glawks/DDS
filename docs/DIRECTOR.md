@@ -335,6 +335,9 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
   changes of pace; in 0.11.0 that the health of a special enemy is read and its bar shown.
 - **In 0.11.3 on Oozla, with the Lancer:** hits on ordinary and special enemies scaled as meant (8.0 made 4.4, and 1.5
   on a Bodyguard), none unseen. Rockets were not in that log.
+- **In 0.22.0 on Grelbin:** Protopets come, are hit and die. A blue nanotech orb crashed the game there: as it reaches Ratchet it plays a
+  sound of the blue nanotech crate, which that level does not have. `orb_of` in `src/relief.h` picks the orb by level since 0.23.0
+  (not played yet).
 - **In 0.11.2 on Oozla:** nanotech drops, and the count and limit on a Lancer's hits on a special enemy (21 hits
   in 4.4 s, where the limit was 4 s).
 - **Not for every gun before 0.11.3:** enemy health, gun strength, special toughness and the count of enemies in

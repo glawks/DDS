@@ -2,6 +2,18 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.23.0
+
+From a crash report and play of 0.22.0. The fixes are tested against a pretend game only.
+
+- **The crash on Grelbin.** It was the nanotech that an enemy drops, not the Protopets. As a blue orb reaches you the game plays a sound of
+  the blue nanotech crate, without a look at whether the level has one. Grelbin, Joba, Aranos Prison, Smolg, Damosel and Yeedil
+  have only purple crates, so there the mod now drops purple orbs, worth four each and fewer of them; none in a level with neither.
+  The cause is from the report's addresses in the game's program and the decompiled code.
+- **WATCH YOUR BACK! comes first.** It is on screen for a second before an enemy from behind is there, and comes up at once instead
+  of fading in. Also for a special enemy that comes from behind you, on any difficulty, and for one that starts a charge or dash out of your sight.
+- Seen in the real game with 0.22.0: Protopets on Grelbin come and can be fought.
+
 ## 0.22.0
 
 From a log of 0.21.0 on Tabora and Grelbin. The causes are from that log and the decompiled code; the fixes are tested against a

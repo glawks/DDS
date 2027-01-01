@@ -847,6 +847,10 @@ int main() {
     // Drops and specials.
     CHECK(drop_rate(0.8, kHealthFrom, kHealthMost, 2) == 0 && drop_rate(0, kHealthFrom, kHealthMost, 1) == kHealthMost);
     CHECK(drop_ease(-1, 1) == 2 && drop_ease(0, 1) == 1 && drop_ease(1, 1) == 0.5 && drop_rate(0, 1, 1, 9) == 1);
+    // Purple where the level has no blue crates, none where it has neither.
+    CHECK(orb_of(1) == Orb::Blue && orb_of(8) == Orb::Blue && orb_of(19) == Orb::Purple && orb_of(11) == Orb::Purple && orb_of(15) == Orb::None && orb_of(-1) == Orb::None);
+    CHECK(orbs_made(Orb::Blue, 5) == 5 && orbs_made(Orb::Purple, 1) == 1 && orbs_made(Orb::Purple, 4) == 1 && orbs_made(Orb::Purple, 10) == 3);
+    CHECK(orbs_made(Orb::Purple, 0) == 0 && orbs_made(Orb::None, 10) == 0);
     CHECK(orbs(4) == 1 && orbs(50) == 4 && orbs(200) == 5);
     CHECK(special_for(-1, 1, 1, 0, 0) == -1 && special_for(-1, 0.3, 1, 0.1, 0) == kCourier);
     CHECK(special_for(1, 1, 1, 0.7, 0) == kBrute && special_for(1, 1, 1, 0.7, 0.5) == kBerserker && special_for(1, 1, 1, 0.8, 0) == -1);

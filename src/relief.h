@@ -31,6 +31,31 @@ inline double drop_rate(double have, double from, double most, double ease) {
     return std::min(1.0, most * need * ease);
 }
 
+// As an orb reaches him the game plays a sound of the crate it would have come from, and reads it without a look
+// at whether the level has that kind of crate. Grelbin has no blue ones: a crash (0.22.0). By level, from the
+// tables of rac2-decomp's docs/game/levels. A purple orb is worth four.
+enum class Orb { None, Blue, Purple };
+
+inline constexpr int kOrbWorth = 4;
+
+inline constexpr Orb orb_of(int level) {
+    switch (level) {
+    case 0: case 1: case 2: case 3: case 4: case 6: case 7: case 8: case 9: case 12: case 13: case 16: case 26:
+        return Orb::Blue;
+    case 11: case 14: case 17: case 18: case 19: case 20:
+        return Orb::Purple;
+    default:
+        return Orb::None;
+    }
+}
+
+// How many to make for `count` blue ones' worth.
+inline constexpr int orbs_made(Orb orb, int count) {
+    return orb == Orb::None || count <= 0 ? 0
+           : orb == Orb::Blue             ? count
+                                          : std::max(1, (count + kOrbWorth / 2) / kOrbWorth);
+}
+
 // Health orbs in one drop: a point each.
 inline int orbs(int max_health) {
     return std::clamp(static_cast<int>(std::lround(max_health * kNanotechShare)), 1, 5);
