@@ -185,17 +185,21 @@ private:
     bool m_struck = false;
 };
 
-// The kinds of enemy that can make one, by reading rac2-decomp's update of each: in which of its behaviors it is on
-// its feet, and where its data has the speeds (f32) at which it turns itself back level.
+// The kinds of enemy that can make one, by reading rac2-decomp's update of each.
 struct Charger {
     int oclass;
-    int walks;
-    int bites;
-    unsigned levels[2];
+    unsigned levels[2];  // Where its data has the speeds (f32) at which it turns itself back level, 0 for none:
+                         // then the mod puts it level again.
+    int runs;            // It is kept in this state for the move, to be seen running, -1 for its own;
+    int after;           // and goes on with this one.
+    float grows;         // Its code keeps it this many times its class's size, 0 when it leaves its size alone.
 };
 
 inline constexpr Charger kChargers[] = {
-    {2466, 3, 4, {0x354, 0x358}},  // Swamp Beast
+    {2466, {0x354, 0x358}, -1, -1, 0.0f},  // Swamp Beast
+    {2501, {0, 0}, 6, 10, 0.0f},           // Brute: as it walks back to its place; then aims.
+    {2502, {0x460, 0x464}, -1, -1, 1.7f},  // Spitting Dune Crawler
+    {2638, {0, 0}, -1, -1, 0.0f},          // Chickenbot
 };
 
 inline const Charger* charger(int oclass) {
@@ -206,6 +210,31 @@ inline const Charger* charger(int oclass) {
     }
 
     return nullptr;
+}
+
+// Whether one doing this may start a move, and whether it may go on with it: not when it is thrown by a hit,
+// dying, on its way in or under the ground.
+struct Stance {
+    bool starts = false;
+    bool goes = false;
+};
+
+inline Stance stance(int oclass, int state, int behavior) {
+    switch (oclass) {
+        case 2466:
+            return {behavior == 3, behavior == 3 || behavior == 4};  // Walks; bites.
+        case 2501: {
+            // Turns, aims, shoots, pauses, steps aside, loads; not as it hits him.
+            const bool fights = behavior == 2 && state != 0 && state < 16;
+            return {fights && state >= 9 && state != 14, fights};
+        }
+        case 2502:
+            return {state == 8 && behavior == 0, state >= 6 && state <= 8};  // Runs in; also as it spits.
+        case 2638:
+            return {behavior == 2 && state == 9, behavior == 2 && state >= 8 && state <= 10};  // Chases; hits.
+        default:
+            return {};
+    }
 }
 
 }  // namespace dds

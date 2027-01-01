@@ -2,6 +2,15 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.14.0
+
+Seen in the real game: the Bodyguard's charge and the Intern's dash on Oozla's Swamp Beasts. What follows is from the
+decompiled code and tested against a pretend game only.
+
+- **The charge and the dash on Tabora and Maktar**: Spitting Dune Crawlers, Chickenbots and Brutes make them too, with
+  the same timing as on Oozla. A Brute stops shooting for it and runs; a hit that throws any of them ends the move.
+- A special Crawler keeps its size. The game's own code brought it back to that of the others.
+
 ## 0.13.2
 
 - **Fixed: a crash as a sent Crawler attacked on Tabora** (seen in the real game with 0.13.1). The crash report's

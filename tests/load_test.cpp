@@ -1111,6 +1111,61 @@ int main(int argc, char** argv) {
             CHECK(y() > 1 && y() < 5 && g_white == 2 && g_bumps == (how == 0) && told(how == 0 ? "hit you" : "missed") == 1);
             CHECK(how != 0 || g_bump == std::ceil(4 * kSpecialKinds[kBerserker].damage));
         }
+        // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both; a hit breaks one off.
+        g_reach = "all";  // The Crawler is not one of the tested.
+        CHECK(load(&api, handle) == 0);
+        int last = -1;
+        for (const auto& [kind, level, fights, state] : {std::array{2501, 2, 2, 10}, std::array{2502, 8, 0, 8}, std::array{2638, 2, 2, 9}})
+        for (int how = 0; how < 4; ++how) {
+            const auto again = std::exchange(g_restart, nullptr);
+            g_body = -1;
+            g_kind = kind;
+            g_level = level;
+            start(0);
+            g_restart = again;
+            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x20); put<std::uint8_t>(d + 0x20 + 0x14, 4); put<float>(d + 0x20, 40.0f); put<float>(moby_address(s) + kMobyScale, 1.0f); put<std::uint8_t>(moby_address(s) + kMobyState, 1); }
+            const int special = how % 2 == 0 ? kBrute : kBerserker;
+            const std::string move = special == kBrute ? "charge: " : "dash: ";
+            std::uint32_t m = 0;
+            put<float>(kEnemyInfo + kClassScale, 0.5f);
+            g_asked_special = (special - last + kSpecials - 1) % kSpecials + 1;  // Asked for in turn.
+            last = special;
+            while (g_asked_special > 0) g_tick(g_tick_user, 0);
+            play(1);
+            for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[special].size * (kind == 2502 ? 1.7f * 0.5f : 1.0f))) m = moby_address(s);
+            CHECK(m != 0);
+            g_body = (int)((m - kMobys) / kMobyBytes);
+            const auto d = get<std::uint32_t>(m + kMobyPvars);
+            const auto st = [&] { return (int)get<std::uint8_t>(m + kMobyState); };
+            const float hx = get<float>(kHeroAt + kMobyPosition), hy = get<float>(kHeroAt + kMobyPosition + 4), hz = get<float>(kHeroAt + kMobyPosition + 8);
+            put<std::uint16_t>(m + kMobyFlags, get<std::uint16_t>(m + kMobyFlags) | kFlagHasBlocks);
+            put<std::uint8_t>(m + kMobyState, (std::uint8_t)state);
+            put<std::uint8_t>(m + kMobyBehavior, (std::uint8_t)fights);
+            g_bumps = g_white = 0;
+            g_log.clear();
+            for (int i = 0; i < 600 && g_white == 0; ++i) {
+                if (get<float>(m + kMobyPitch) == 0 && near(get<float>(m + kMobyPosition), hx) == (i > 0) && i < 200 && st() == state) { put<float>(m + kMobyPosition, hx); put<float>(m + kMobyPosition + 4, hy - 12); put<float>(m + kMobyPosition + 8, hz); }
+                frame();
+            }
+            CHECK(g_white >= 1 && st() == (kind == 2501 ? 6 : state));
+            if (kind == 2502) CHECK(get<float>(d + 0x460) == 0 && get<float>(d + 0x464) == 0);
+            if (how >= 2) {
+                // Thrown by a hit.
+                put<std::uint8_t>(m + kMobyState, kind == 2501 ? 16 : kind == 2502 ? 9 : 11);
+                put<std::uint8_t>(m + kMobyBehavior, 3);
+                const int was = st();
+                for (int i = 0; i < 60; ++i) frame();
+                CHECK(told((move + "broken off").c_str()) == 1 && g_bumps == 0 && st() == was && (kind == 2502 || get<float>(m + kMobyPitch) == 0));
+                continue;
+            }
+            for (int i = 0; i < 300 && told("hit you") == 0 && told("missed") == 0; ++i) frame();
+            CHECK(told("hit you") == 1 && g_bumps == 1 && get<float>(m + kMobyPosition + 4) > hy + 1 && st() == state);
+        }
+        g_reach = "tested";
+        g_untested_copies = 0;
+        CHECK(load(&api, handle) == 0);
+        g_kind = 2466;
+        g_level = 1;
         g_body = -1;
         // One that the game leaves there with no health (a Swamp Beast of 0.11.0) is taken away: counted
         // once, its bar closed. Not while it still falls.

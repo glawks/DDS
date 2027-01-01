@@ -521,7 +521,13 @@ int main() {
             t = 0;
             CHECK(until(Do::Stop, 0) && c.phase() == Charge::Phase::Recover && t < 0.6);
         }
-        CHECK(charger(2466) != nullptr && charger(2501) == nullptr);
+        // Who can: on its feet and after him; not thrown, dying, arriving or under the ground.
+        CHECK(charger(2466) != nullptr && charger(3747) == nullptr && !stance(3747, 1, 1).goes);
+        for (const Charger& one : kChargers) CHECK(!stance(one.oclass, 0, 0).goes && (one.runs < 0 || (stance(one.oclass, one.runs, 2).goes && stance(one.oclass, one.after, 2).starts)));
+        CHECK(stance(2466, 9, 3).starts && stance(2466, 9, 4).goes && !stance(2466, 9, 4).starts && !stance(2466, 9, 5).goes);
+        CHECK(stance(2501, 11, 2).starts && !stance(2501, 14, 2).starts && stance(2501, 14, 2).goes && !stance(2501, 16, 3).goes && !stance(2501, 18, 4).goes);
+        CHECK(stance(2502, 8, 0).starts && !stance(2502, 8, 2).starts && stance(2502, 7, 1).goes && !stance(2502, 9, 0).goes && !stance(2502, 3, 0).goes && !stance(2502, 11, 0).goes);
+        CHECK(stance(2638, 9, 2).starts && !stance(2638, 10, 2).starts && stance(2638, 10, 2).goes && !stance(2638, 11, 3).goes && !stance(2638, 12, 2).goes && !stance(2638, 13, 4).goes);
     }
     // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.
     {

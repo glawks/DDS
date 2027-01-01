@@ -2602,6 +2602,15 @@ int run_way(const Place& from, float turn, int far, std::array<float, kRunMost +
 void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     Charge& charge = one.charge;
     const int behavior = read<std::uint8_t>(one.moby + kMobyBehavior);
+    const Stance can = stance(one.oclass, read<std::uint8_t>(one.moby + kMobyState), behavior);
+    // Kept in the state it runs in, or let out of it.
+    const auto keep = [&](bool running) {
+        const bool runs = read<std::uint8_t>(one.moby + kMobyState) == how.runs;
+
+        if (how.runs >= 0 && runs != running) {
+            start_state(one.moby, running ? how.runs : how.after, behavior);
+        }
+    };
     const auto paint = [&](bool lit) {
         if (one.lit != lit) {
             one.lit = lit;
@@ -2613,10 +2622,19 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     };
 
     // Knocked down, dying or dead; or he is.
-    if ((behavior != how.walks && behavior != how.bites) || (one.full > 0.0 && one.health <= 0.0)
+    if (!can.goes || (one.full > 0.0 && one.health <= 0.0)
         || hero_health() <= 0) {
         if (charge.busy()) {
             charge.end();
+
+            if (can.goes) {
+                keep(false);
+            }
+
+            if (how.levels[0] == 0) {
+                write<float>(one.moby + kMobyPitch, 0.0f);
+            }
+
             state().mod->info(std::string(charge.move().name) + ": broken off");
         }
 
@@ -2638,7 +2656,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         look_for_run(here, static_cast<float>(charge.move().far));
 
         // All the way to him, or not at all.
-        if (behavior != how.walks || std::fabs(hero.z - here.z) > kLevelWith
+        if (!can.starts || std::fabs(hero.z - here.z) > kLevelWith
             || static_cast<float>(run_way(here, to_him, static_cast<int>(away), one.floors)) < away - 2.0f) {
             charge.wait();
             return;
@@ -2729,6 +2747,8 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     }
 
     paint(charge.lit());
+    // Before it gets its breath back.
+    keep(charge.phase() != Charge::Phase::Recover);
     put_place(one.moby + kMobyPosition, at);
     write<float>(one.moby + kMobyPitch, static_cast<float>(charge.lean()));
     // It looks at him as it hops.
@@ -2740,7 +2760,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     const auto data = read<std::uint32_t>(one.moby + kMobyPvars);
 
     for (const unsigned level : how.levels) {
-        if (in_ram(data + level, 4u)) {
+        if (level != 0 && in_ram(data + level, 4u)) {
             write<float>(data + level, 0.0f);
         }
     }
@@ -2750,9 +2770,24 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
 
 void update_charges(const Place& hero) {
     for (State::OneSpecial& one : state().specials) {
-        const Charger* how = one.kind != kCourier ? charger(one.oclass) : nullptr;
+        const Charger* how = still_there(one.moby, one.oclass) ? charger(one.oclass) : nullptr;
 
-        if (how != nullptr) {
+        if (how == nullptr) {
+            continue;
+        }
+
+        // Its own code would bring it back to the size of the others.
+        const auto info = read<std::uint32_t>(one.moby + kMobyClassInfo);
+
+        if (how->grows > 0.0f && in_ram(info, kClassScale + 4u)) {
+            write<float>(
+                one.moby + kMobyScale,
+                read<float>(info + kClassScale) * how->grows * static_cast<float>(kSpecialKinds[one.kind].size)
+            );
+        }
+
+        // On Jamming array's small planet it is turned another way, and runs are not over level ground.
+        if (one.kind != kCourier && (read<std::uint16_t>(one.moby + kMobyFlags) & kFlagOwnAxes) == 0) {
             charge(one, *how, hero);
         }
     }
@@ -3542,4 +3577,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.13.2", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.14.0", dds::load)

@@ -74,6 +74,7 @@ inline constexpr std::uint16_t kFlagHidden = 0x1u;      // not drawn,
 inline constexpr std::uint16_t kFlagNoUpdate = 0x2u;    // left out of the game's list to run,
 inline constexpr std::uint16_t kFlagsWaiting = 0x81u;   // hidden in a drop ship or water (OpenRAC Commando),
 inline constexpr std::uint16_t kFlagNoAnim = 0x40u;     // its animation stands still,
+inline constexpr std::uint16_t kFlagOwnAxes = 0x100u;   // its code sets kMobyAxes, its turns are not used,
 inline constexpr std::uint16_t kFlagIsTarget = 0x1000u; // weapons aim at it.
 inline constexpr std::uint16_t kFlagsTarget = 0x5000u;  // aimed at, and hit.
 inline constexpr std::uint32_t kMobyCollision = 0x98u;  // u32: its shape, 0 for none.
@@ -101,6 +102,7 @@ inline constexpr std::uint32_t kMobyBolts = 0xB4u;      // s16: what it drops.
 inline constexpr std::uint32_t kMobyPitch = 0xF4u;      // f32: below 0 is nose up.
 inline constexpr std::uint32_t kMobyYaw = 0xF8u;        // f32.
 inline constexpr std::uint32_t kClassCollision = 0x10u;  // u32 in the class record.
+inline constexpr std::uint32_t kClassScale = 0x24u;      // f32 in the class record: its size.
 inline constexpr std::uint32_t kClassKind = 0x46u;      // s16 in the class record: 5 an enemy.
 inline constexpr std::int16_t kKindEnemy = 5;
 
