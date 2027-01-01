@@ -38,7 +38,8 @@ inline constexpr Move kDash{"dash", 1.0, 2.5, 4.0, 16.0, 3, 0.7, 0.5, 0.12, 3.0,
 
 // Short runs with a longer stop after each, so that he catches it on foot.
 inline constexpr Move kFlee{"flee", 1.0, 1.5, 0.0, 10.0, 0, 0.0, 0.25, 0.25, 0.0, 13.0, 0.15, 0.0, 0.5, 0.0, 0.25, true};
-inline constexpr int kFleeRun = 10;    // Units at most,
+inline constexpr int kFleeRun = 10;    // Units at most straight on,
+inline constexpr float kFleeWay = 12.0f;  // or this many round corners, by the map,
 inline constexpr int kFleeLeast = 5;   // and at least: with less room it is cornered, and stays.
 // Straight away from him, or this far off it, to one side and the other: never back past him.
 inline constexpr double kFleeTurns[] = {0.4, -0.4, 0.0, 0.9, -0.9, 1.4, -1.4};

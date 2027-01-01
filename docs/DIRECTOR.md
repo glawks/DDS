@@ -38,6 +38,7 @@ Everything else reads one or both of them.
 | `src/pacer.h/.cpp` | Build-up, wave, rest | No |
 | `src/engaged.h` | Which enemies are in a fight with the player | No |
 | `src/ground.h` | Lines against collision triangles | No |
+| `src/floor_map.h` | A map of the floor round the player, and the way the Vendor flees over it | No |
 | `src/reinforcements.h` | Which enemies can be sent, how far, and how they did | No |
 | `src/relief.h` | Drop rates, and the special enemies' numbers | No |
 | `src/ranks.h` | The rank names shown to the player | No |
@@ -244,6 +245,15 @@ away from him and the next time to the other, or up to 80° off where there is m
 wall, an edge or bad floor, hits nobody and does not blink. At least 2 s lie between two runs, so it makes under 4 units
 a second on the whole. With no 5 units free any way it is cornered and stays. In between its own code fights on.
 
+That is without a map. While a Vendor is here the mod keeps one of the floor round Ratchet (`src/floor_map.h`,
+`update_map`): 48 by 48 squares of a unit, spread from his own to each next one that has a floor within 1.8 units of
+height, safe ground, room to stand and no wall between. 64 squares a tick, so about 0.6 s for a whole one. It is kept
+until he is 4 units from its middle, for 10 s, or until something new stands in the way. `Flights::choose` then finds how
+far each square is to walk for Ratchet and for the Vendor, and keeps those the Vendor reaches first, 5 to 12 units off.
+Of up to 32 it takes the one that is farthest for him, where a way on past it counts for up to 14 units more: so it
+avoids dead ends. `plan_flight` goes there in straight pieces, each checked against the collision as it is then. The log's
+"nav:" line has the map's squares and its slowest tick; "flee:" has the corners, and "no map" when it went without.
+
 Only kinds in `kChargers`, each after reading its code; others come without a move. `stance` says when each may start one
 and go on with it:
 
@@ -306,7 +316,7 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
   the difficulty from before is mostly of the damage taken, ammo and numbers.
 - **Only in tests against a pretend game** (`tests/load_test.cpp`): what 0.11.0 changed (reading the copies'
   data, moved homes, enemies let go of their ground, room to stand, the health bar and the limit on it), and
-  the arena rounds; the Intern's dash on anything but Oozla's Swamp Beasts, the charge on Maktar, and the Vendor's flight.
+  the arena rounds; the Intern's dash on anything but Oozla's Swamp Beasts, the charge on Maktar, and the Vendor's way by the map.
 - **Only read in the decompiled code:** every entry of the registry. The log's `wave:` lines are there to
   confirm or correct them.
 - **Open:** random lag spikes were seen with 0.5.1. The cause is not known, and it may not be this mod.

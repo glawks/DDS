@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "floor_map.h"
 #include "director.h"
 #include "engaged.h"
 #include "ground.h"
@@ -572,6 +573,79 @@ int main() {
         CHECK(stance(2501, 11, 2).starts && !stance(2501, 14, 2).starts && stance(2501, 14, 2).goes && !stance(2501, 16, 3).goes && !stance(2501, 18, 4).goes);
         CHECK(stance(2502, 8, 0).starts && stance(2502, 7, 0).starts && !stance(2502, 6, 1).starts && !stance(2502, 8, 2).starts && stance(2502, 7, 1).goes && !stance(2502, 9, 0).goes && !stance(2502, 3, 0).goes && !stance(2502, 11, 0).goes);
         CHECK(stance(2638, 9, 2).starts && !stance(2638, 10, 2).starts && stance(2638, 10, 2).goes && !stance(2638, 11, 3).goes && !stance(2638, 12, 2).goes && !stance(2638, 13, 4).goes);
+    }
+    // The map of the floor, and the way to flee over it. Walls are upright faces along x or y.
+    {
+        struct Face { float corners[3][3]; float normal[3]; std::uint32_t type; };
+        std::vector<Face> faces;
+        const auto quad = [&](MapPoint a, MapPoint b, MapPoint c, MapPoint d, float nx, float ny, float nz, std::uint32_t type) {
+            faces.push_back({{{a.x, a.y, a.z}, {b.x, b.y, b.z}, {c.x, c.y, c.z}}, {nx, ny, nz}, type});
+            faces.push_back({{{a.x, a.y, a.z}, {c.x, c.y, c.z}, {d.x, d.y, d.z}}, {nx, ny, nz}, type});
+        };
+        const auto floor = [&](float x0, float y0, float x1, float y1, float z, std::uint32_t type = 5) { quad({x0, y0, z}, {x1, y0, z}, {x1, y1, z}, {x0, y1, z}, 0, 0, 1, type); };
+        const auto wall = [&](float x0, float y0, float x1, float y1) { quad({x0, y0, -1}, {x1, y1, -1}, {x1, y1, 4}, {x0, y0, 4}, x0 == x1 ? 1.0f : 0.0f, x0 == x1 ? 0.0f : 1.0f, 0, 5); };
+        static FloorMap<Face> map;
+        static Flights flights;
+        const auto make = [&](MapPoint at) {
+            map.begin(at, faces.data(), (int)faces.size(), (int)faces.size());
+            int ticks = 0;
+            while (!map.step(kMapEachTick, [](int type) { return type != 1; })) ++ticks;
+            return ticks;
+        };
+        const auto open = [&](float x, float y) { const int c = map.cell_at(x, y); return c >= 0 && map.open(c); };
+        // Each flight's pieces clear of the walls, and how far from him it ends.
+        const auto flee = [&](MapPoint self, MapPoint him, float side, Flight& way) {
+            const auto found = flights.choose(map, self, him, 5, 12, side, way);
+            MapPoint last = self;
+            for (int i = 0; i < way.count; ++i) {
+                const auto& to = way.corners[(std::size_t)i];
+                const float a[3] = {last.x, last.y, last.z + 1}, b[3] = {to.x, to.y, to.z + 1};
+                float at = 0;
+                CHECK(first_on_line(faces.data(), (int)faces.size(), a, b, at) == nullptr);
+                last = to;
+            }
+            return found;
+        };
+        Flight way;
+        // All open: every square in no more ticks than it takes, and it goes as far as it may.
+        floor(-40, -40, 40, 40, 0);
+        CHECK(make({0.5f, 0.5f, 0}) <= kMapCells / kMapEachTick + 1 && map.reached() == kMapCells);
+        for (float side : {0.0f, 0.3f, 0.6f, 0.9f}) {
+            CHECK(flee({4.5f, 0.5f, 0}, {0.5f, 0.5f, 0}, side, way) == Flights::Way::Found && way.count >= 1);
+            CHECK(std::hypot(way.corners[(std::size_t)way.count - 1].x - 0.5f, way.corners[(std::size_t)way.count - 1].y - 0.5f) > 10);
+        }
+        // Far off, and with him off it: no answer.
+        CHECK(flights.choose(map, {100, 0, 0}, {0.5f, 0.5f, 0}, 5, 12, 0, way) == Flights::Way::OffMap);
+        // A dead end straight behind it, and an open hall to its side: into the hall, round the corner.
+        faces.clear();
+        floor(-20, -20, 20, 20, 0);
+        wall(3, 2, 14, 2); wall(3, -2, 3, -20); wall(14, 2, 14, -2); wall(6, -2, 14, -2);  // The dead end: x 6 to 14.
+        wall(3, 2, 3, 20); wall(6, -2, 6, -6);  // A way out of it south, x 3 to 6.
+        make({0.5f, 0.0f, 0});
+        CHECK(open(10.5f, 0.5f) && open(4.5f, -4.5f) && !open(2.9f, 10.5f));
+        for (float side : {0.0f, 0.5f, 0.9f}) {
+            CHECK(flee({4.5f, 0.5f, 0}, {0.5f, 0.5f, 0}, side, way) == Flights::Way::Found);
+            CHECK(way.corners[(std::size_t)way.count - 1].y < -4);
+        }
+        // That way out shut: cornered once there is no room behind it.
+        faces.clear();
+        floor(-20, -20, 20, 20, 0);
+        wall(-20, 2, 7, 2); wall(-20, -2, 7, -2); wall(7, 2, 7, -2);
+        make({0.5f, 0.0f, 0});
+        CHECK(!open(9.5f, 0.5f) && !open(0.5f, 4.5f));
+        CHECK(flee({4.5f, 0.5f, 0}, {1.5f, 0.5f, 0}, 0, way) == Flights::Way::Cornered);
+        // Water is not for walking, nor is the storey above, which hangs over the one he is on; a ramp leads up.
+        faces.clear();
+        floor(-20, -20, 8, 20, 0); floor(8, -20, 20, 20, 0, 1);
+        floor(-10, -5, 0, 5, 5);
+        make({4.5f, 0.5f, 0});
+        CHECK(!open(9.5f, 0.5f) && open(-5.5f, 0.5f) && std::fabs(map.point(map.cell_at(-5.5f, 0.5f)).z) < 0.01f);
+        faces.clear();
+        floor(-20, -5, 0, 5, 0);
+        quad({0, -5, 0}, {8, -5, 4}, {8, 5, 4}, {0, 5, 0}, -0.447f, 0, 0.894f, 5);
+        floor(8, -5, 20, 5, 4);
+        make({-4.5f, 0.5f, 0});
+        CHECK(open(12.5f, 0.5f) && std::fabs(map.point(map.cell_at(12.5f, 0.5f)).z - 4) < 0.01f && !open(0.5f, 7.5f));
     }
     // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.
     {

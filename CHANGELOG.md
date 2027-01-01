@@ -2,6 +2,15 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.16.0
+
+Seen in the real game with 0.15.0: the Runaway Vendor's flight works. What follows is tested against a pretend game only.
+
+- **The Vendor finds its way.** The mod maps the floor round you while a Vendor is near, a little each tick, and the
+  Vendor runs up to 12 units by it: round walls and corners, to where it gets before you, and not into a dead end
+  if there is another way. It is cornered only where there really is no way out. Without a map it runs as in 0.15.0.
+- The log says how long the map takes: "nav: map of ... squares in ... ticks, the slowest ... ms".
+
 ## 0.15.0
 
 Seen in the real game with 0.14.2: glawks likes how hard the moves hit and their new timing, with three charges, almost

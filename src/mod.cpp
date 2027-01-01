@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include "pacer.h"
 #include "pose.h"
 #include "ranks.h"
+#include "floor_map.h"
 #include "ground.h"
 #include "health_bar.h"
 #include "reinforcements.h"
@@ -67,6 +69,12 @@ constexpr float kFlat = 0.7f;        // The least a floor's normal points up.
 constexpr float kEyeHeight = 1.0f;   // Of the lines that look for walls.
 constexpr int kRunMost = 22;         // The most units one charges.
 constexpr float kRunWide = 0.8f;     // Half as wide as it is as it runs,
+constexpr float kFleeWide = 0.5f;    // and as it flees, where the map has more room than that.
+constexpr int kRouteMost = 32;       // Points on a flight.
+constexpr float kMapUp = 12.0f;      // The map looks this far up and down.
+constexpr double kMapSeconds = 10.0;  // It is kept this long, as crates go and doors open, or until he is
+constexpr float kMapMoved = 4.0f;    // this far from its middle.
+constexpr float kTurnsTick = 0.3f;   // How fast one that flees turns: radians a tick.
 constexpr float kNeverThrown = 1e9f; // As many times its health a hit must take to throw it.
 constexpr float kRunHigh = 1.6f;     // and it hits him unless he is this far over it.
 constexpr float kDeepest = 6.0f;     // How far under an enemy its floor may be.
@@ -246,6 +254,18 @@ struct State {
     float send_height = 0.0f;      // How high over its floor it was,
     int send_surface = -1;         // and that floor's surface.
     int refused_ground = -1;       // and the last kind of ground that was not.
+
+    // The floor round Ratchet: one map to go by while the next is made.
+    std::array<FloorMap<openrac_collision_triangle>, 2> maps;
+    int map = -1;                  // To go by, -1 for none.
+    bool mapping = false;
+    int map_surface = -1;          // He stands on this as it is made,
+    int map_ticks = 0;             // for so long.
+    int map_wait = 0;              // Ticks until the next.
+    double map_worst = 0.0;        // Milliseconds of its slowest tick,
+    double map_told = 0.0;         // and the most the log has.
+    Flights flights;
+
     bool told_none = false;  // The log has why the wave now due does not come.
     int spot_try = 0;        // Of kSpotTries, for the enemy to come next.
     float spot_turn = 0.0f;  // Turns the spots, so that waves differ.
@@ -274,6 +294,11 @@ struct State {
         float turn = 0.0f;
         std::array<float, kRunMost + 1> floors{};
         bool other_side = false;  // The next flight swerves the other way.
+        std::array<Place, kRouteMost> route{};  // And a flight: over these,
+        std::array<float, kRouteMost> along{};  // so far from its start,
+        int points = 0;
+        int corners = 0;
+        bool by_map = false;
         bool lit = false;         // Drawn white.
 
         // How it takes a hit: where that is, 0 when unknown, and what it was before the move.
@@ -1612,6 +1637,10 @@ void set_enemy_count(int level) {
     state().asked_wave = false;
     state().incoming_ticks = 0;
     state().specials.clear();
+    state().map = -1;
+    state().mapping = false;
+    state().map_wait = 0;
+    state().map_told = 0.0;
     state().bar = HealthBar{};
     state().barred = 0;
     state().next_special = -1;
@@ -2627,8 +2656,8 @@ bool send_one(const Place& hero) {
 }
 
 // Look at the ground for a run: enemies, the one that runs too, are not in the way.
-void look_for_run(const Place& from, float reach) {
-    look_at_ground(from, reach, kLevelWith + 3.0f);
+void look_for_run(const Place& from, float reach, float up = kLevelWith + 3.0f) {
+    look_at_ground(from, reach, up);
     const auto first = state().ground.begin();
     const auto end = std::remove_if(
         first + state().triangles, first + state().solids,
@@ -2639,7 +2668,9 @@ void look_for_run(const Place& from, float reach) {
 
 // How far one can run from `from` along `turn`, up to `far` units: over safe floor, to a wall or a crate.
 // The height of the floor at each unit is put in `floors`. Where look_at_ground looked.
-int run_way(const Place& from, float turn, int far, std::array<float, kRunMost + 1>& floors) {
+int run_way(
+    const Place& from, float turn, int far, std::array<float, kRunMost + 1>& floors, float wide = kRunWide
+) {
     const float ahead[2] = {std::cos(turn), std::sin(turn)};
     Place last = from;
     int surface = -1;
@@ -2659,10 +2690,10 @@ int run_way(const Place& from, float turn, int far, std::array<float, kRunMost +
             return i - 1;
         }
 
-        for (const float side : {-kRunWide, kRunWide}) {
+        for (const float side : {-wide, wide}) {
             const float a[3] = {last.x - side * ahead[1], last.y + side * ahead[0], last.z + kEyeHeight};
             const float b[3] = {
-                a[0] + (1.0f + kRunWide) * ahead[0], a[1] + (1.0f + kRunWide) * ahead[1], next.z + kEyeHeight
+                a[0] + (1.0f + wide) * ahead[0], a[1] + (1.0f + wide) * ahead[1], next.z + kEyeHeight
             };
             float along = 0.0f;
 
@@ -2725,6 +2756,185 @@ bool choose_flight(State::OneSpecial& one, const Place& here, float to_him) {
 
     one.other_side = !one.other_side;
     return most >= kFleeLeast;
+}
+
+// One more straight piece of a flight, `far` units along `turn`, over the floors run_way found.
+void add_piece(State::OneSpecial& one, float turn, float far) {
+    const Place from = one.route[static_cast<std::size_t>(one.points - 1)];
+    const float before = one.along[static_cast<std::size_t>(one.points - 1)];
+
+    for (int i = 1; one.points < kRouteMost && static_cast<float>(i - 1) < far; ++i) {
+        const float run = std::min(far, static_cast<float>(i));
+        const float part = run - static_cast<float>(i - 1);
+        const float low = one.floors[static_cast<std::size_t>(i - 1)];
+        const float high = one.floors[static_cast<std::size_t>(i)];
+        const auto at = static_cast<std::size_t>(one.points++);
+        one.route[at] = {from.x + run * std::cos(turn), from.y + run * std::sin(turn),
+                         from.z + low + part * (high - low) - one.floors[0]};
+        one.along[at] = before + run;
+    }
+}
+
+// Where it is after `run` units of its flight, and the way it goes there in `turn`.
+Place on_route(const State::OneSpecial& one, float run, float& turn) {
+    int next = 1;
+
+    while (next + 1 < one.points && one.along[static_cast<std::size_t>(next)] < run) {
+        ++next;
+    }
+
+    const Place& a = one.route[static_cast<std::size_t>(next - 1)];
+    const Place& b = one.route[static_cast<std::size_t>(next)];
+    const float start = one.along[static_cast<std::size_t>(next - 1)];
+    const float part = std::clamp((run - start) / (one.along[static_cast<std::size_t>(next)] - start), 0.0f, 1.0f);
+    turn = std::atan2(b.y - a.y, b.x - a.x);
+    return {a.x + part * (b.x - a.x), a.y + part * (b.y - a.y), a.z + part * (b.z - a.z)};
+}
+
+// The Vendor's flight, in its `route`: by the map, each piece looked at again as doors and crates are now;
+// or straight on, as long as there is no map or it is off it. False when it is cornered.
+bool plan_flight(State::OneSpecial& one, const Place& here, const Place& hero, float to_him) {
+    const auto start = [&] {
+        one.route[0] = here;
+        one.along[0] = 0.0f;
+        one.points = 1;
+        one.corners = 0;
+    };
+    const auto length = [&] { return one.along[static_cast<std::size_t>(one.points - 1)]; };
+    one.by_map = false;
+    look_for_run(here, kFleeWay + 3.0f);
+
+    if (state().map >= 0) {
+        Flight flight;
+        const auto way = state().flights.choose(
+            state().maps[static_cast<std::size_t>(state().map)], {here.x, here.y, here.z}, {hero.x, hero.y, hero.z},
+            static_cast<float>(kFleeLeast), kFleeWay, static_cast<float>(state().pace_chance), flight
+        );
+
+        if (way == Flights::Way::Cornered) {
+            return false;
+        }
+
+        start();
+
+        for (int i = 0; i < flight.count; ++i) {
+            const Place from = one.route[static_cast<std::size_t>(one.points - 1)];
+            const MapPoint& to = flight.corners[static_cast<std::size_t>(i)];
+            const float far = flat_distance(from, {to.x, to.y, to.z});
+            const int whole = static_cast<int>(std::ceil(far));
+
+            if (far < 0.1f) {
+                continue;
+            }
+
+            const float turn = std::atan2(to.y - from.y, to.x - from.x);
+            const int room = run_way(from, turn, whole, one.floors, kFleeWide);
+
+            if (room < whole) {
+                add_piece(one, turn, static_cast<float>(std::max(0, room - 1)));
+                break;
+            }
+
+            add_piece(one, turn, far);
+            one.corners += i > 0;
+        }
+
+        if (length() >= static_cast<float>(kFleeLeast) - 1.0f) {
+            one.by_map = true;
+            return true;
+        }
+
+        state().map_wait = 0;  // Something is in the way that was not: a new map.
+    }
+
+    if (!choose_flight(one, here, to_him)) {
+        return false;
+    }
+
+    start();
+    add_piece(one, one.turn, static_cast<float>(flee_way(here, one.turn, one.floors)));
+    return true;
+}
+
+// Each tick while a Vendor is here: a few more squares of the map round Ratchet.
+void update_map(const Place& hero) {
+    const auto& specials = state().specials;
+
+    if (std::none_of(specials.begin(), specials.end(), [](const State::OneSpecial& one) {
+            return one.kind == kCourier && charger(one.oclass) != nullptr
+                   && (read<std::uint16_t>(one.moby + kMobyFlags) & kFlagOwnAxes) == 0;
+        })) {
+        state().map = -1;
+        state().mapping = false;
+        state().map_wait = 0;
+        return;
+    }
+
+    const int making = state().map == 0 ? 1 : 0;
+    auto& map = state().maps[static_cast<std::size_t>(making)];
+    const auto since = std::chrono::steady_clock::now();
+    const auto time = [&] {
+        state().map_worst = std::max(
+            state().map_worst,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count()
+        );
+    };
+
+    if (!state().mapping) {
+        state().map_wait -= state().map_wait > 0;
+
+        if (state().map >= 0 && state().map_wait > 0) {
+            const MapPoint& middle = state().maps[static_cast<std::size_t>(state().map)].middle();
+
+            if (flat_distance(hero, {middle.x, middle.y, middle.z}) < kMapMoved) {
+                return;
+            }
+        } else if (state().map_wait > 0) {
+            return;
+        }
+
+        // Not while he is over nothing: a little later.
+        look_for_run(hero, static_cast<float>(kMapSide / 2 + 1), kMapUp);
+        Place floor = hero;
+        state().map_surface = -1;
+
+        if (!floor_at(floor, kLevelWith, state().map_surface)) {
+            state().map_wait = ticks(0.25);
+            return;
+        }
+
+        map.begin({floor.x, floor.y, floor.z}, state().ground.data(), state().solids, state().triangles);
+        state().mapping = true;
+        state().map_ticks = 0;
+        state().map_worst = 0.0;
+        time();
+        return;
+    }
+
+    ++state().map_ticks;
+    const bool done = map.step(kMapEachTick, [](int surface) {
+        return safe_ground(surface) || ground(surface) == ground(state().map_surface);
+    });
+    time();
+
+    if (!done) {
+        return;
+    }
+
+    state().map = making;
+    state().mapping = false;
+    state().map_wait = ticks(kMapSeconds);
+
+    // The first in a level, and any much slower one.
+    if (state().map_told == 0.0 || (state().map_worst > 1.0 && state().map_worst > 1.5 * state().map_told)) {
+        state().map_told = std::max(0.001, state().map_worst);
+        char text[120];
+        std::snprintf(
+            text, sizeof text, "nav: map of %d squares in %d ticks, the slowest %.2f ms", map.reached(),
+            state().map_ticks, state().map_worst
+        );
+        state().mod->info(text);
+    }
 }
 
 // The Bodyguard's charge, the Intern's dash or the Vendor's flight: this tick of it. The game's own code goes on meanwhile, so that it is hit and
@@ -2796,15 +3006,14 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         return;
     case Charge::Do::AskWay:
         if (charge.move().flees) {
-            look_for_run(here, static_cast<float>(kFleeRun) + 3.0f);
-
-            if (!can.starts || std::fabs(hero.z - here.z) > kLevelWith || !choose_flight(one, here, to_him)) {
+            if (!can.starts || std::fabs(hero.z - here.z) > kLevelWith || !plan_flight(one, here, hero, to_him)) {
                 charge.wait();
                 return;
             }
 
             charge.start();
             one.from = at = here;
+            one.turn = read<float>(one.moby + kMobyYaw);
             break;
         }
 
@@ -2825,6 +3034,11 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         one.turn = to_him;
         break;
     case Charge::Do::Launch: {
+        if (charge.move().flees) {
+            charge.launch(one.along[static_cast<std::size_t>(one.points - 1)]);
+            break;
+        }
+
         look_for_run(at, static_cast<float>(charge.hopping() ? kHop : kRunMost) + 2.0f);
 
         // To one side and then the other, or whichever there is room on.
@@ -2843,11 +3057,6 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
             break;
         }
 
-        if (charge.move().flees) {
-            charge.launch(flee_way(at, one.turn, one.floors));
-            break;
-        }
-
         const int far = run_way(
             at, one.turn, static_cast<int>(std::ceil(away + charge.move().past)), one.floors
         );
@@ -2861,6 +3070,13 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         break;
     }
 
+    // Round its corners, turning as it goes.
+    if (charge.move().flees && charge.phase() != Charge::Phase::Recover) {
+        float turn = one.turn;
+        on_route(one, charge.phase() == Charge::Phase::Run ? static_cast<float>(charge.run()) : 0.0f, turn);
+        one.turn += std::clamp(std::remainder(turn - one.turn, 6.2831853f), -kTurnsTick, kTurnsTick);
+    }
+
     if (next == Charge::Do::Move || next == Charge::Do::Land || next == Charge::Do::Stop) {
         const auto run = static_cast<float>(charge.run());
         const int whole = std::min(static_cast<int>(run), kRunMost - 1);
@@ -2871,6 +3087,11 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         at.x += run * std::cos(one.turn);
         at.y += run * std::sin(one.turn);
         at.z += floor + part * (after - floor) - one.floors[0];
+
+        if (charge.move().flees) {
+            float turn = 0.0f;
+            at = on_route(one, run, turn);
+        }
 
         // Into him, unless he is over it.
         if (!charge.hopping() && !charge.move().flees && !charge.struck()
@@ -2901,7 +3122,8 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
 
             if (charge.move().flees) {
                 std::snprintf(
-                    text, sizeof text, "flee: ran %.0f, %.0f from you", charge.run(), flat_distance(at, hero)
+                    text, sizeof text, "flee: ran %.0f, %.0f from you, %d corners%s", charge.run(),
+                    flat_distance(at, hero), one.corners, one.by_map ? "" : ", no map"
                 );
             } else {
                 std::snprintf(
@@ -3257,6 +3479,7 @@ void update_waves() {
     }
 
     const Place hero = place_of(moby);
+    update_map(hero);
     update_charges(hero);
     hunt_sent(hero);
     mend_poses();
@@ -3777,4 +4000,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.15.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.16.0", dds::load)

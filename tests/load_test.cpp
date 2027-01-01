@@ -189,7 +189,7 @@ void arm() {
 }
 // A world for the waves: a flat floor and water farther than g_shore from the middle, and a wall at y = g_wall.
 bool g_world;
-float g_shore = 1e9f, g_wall = 1e9f;
+float g_shore = 1e9f, g_wall = 1e9f, g_wall_to = 1e9f;  // The wall ends at x = g_wall_to.
 int g_body = -1;  // One with faces of its own, all about it.
 std::uint32_t moby_address(int slot);
 int g_lines, g_settled;
@@ -230,6 +230,7 @@ int host_triangles(const float lo[3], const float hi[3], openrac_collision_trian
             add(l, n, 1, r, n, 1, l, f, 1, 5, 3);  // A crate's top.
         }
         const float l = (float)x, r = l + 4;
+        if (l >= g_wall_to) continue;
         add(l, g_wall, -9, r, g_wall, -9, l, g_wall, 9, 5, -1);
         add(r, g_wall, 9, l, g_wall, 9, r, g_wall, -9, 5, -1);
     }
@@ -1168,8 +1169,10 @@ int main(int argc, char** argv) {
             CHECK(y() > 1 && y() < 5 && g_white == 2 && g_bumps == (how == 0) && told(how == 0 ? "hit you" : "missed") == 1);
             CHECK(how != 0 || g_bump == std::ceil(4 * kSpecialKinds[kBerserker].damage));
         }
-        // The Vendor flees: in the open, by a wall, into a corner, with the water's edge behind it, with him far off.
-        for (int how = 0; how < 5; ++how) {
+        // The Vendor flees: in the open, by a wall, into a corner, with the water's edge behind it, with him far off, and by
+        // a wall it can go round.
+        int round = 0;
+        for (int how = 0; how < 11; ++how) {
             const auto again = std::exchange(g_restart, nullptr);
             g_body = -1;
             start(0);
@@ -1192,15 +1195,23 @@ int main(int argc, char** argv) {
             if (how == 1) g_wall = hy - 7;   // It has to go along it.
             if (how == 2) g_wall = hy - 3.5f, g_shore = 3;  // No way out: water on both sides.
             if (how == 3) g_shore = std::ceil((std::fabs(hy) + 8) / 4) * 4;
+            if (how >= 5) g_wall = hy - 6, g_wall_to = 4, put<float>(m + kMobyPosition, hx + 1);
+            put<std::uint8_t>(m + kMobyBehavior, 1);  // Not yet: the map is from before the wall.
+            for (int i = 0; i < 700; ++i) frame();
+            put<std::uint8_t>(m + kMobyBehavior, 3);
+            CHECK(near(y(), from));
             g_bumps = g_white = 0;
             g_log.clear();
-            for (int i = 0; i < 300 && told("flee: ran") == 0; ++i) { frame(); CHECK(how != 1 || y() > -7); CHECK(how != 3 || std::fabs(y() + hy) < g_shore); }
+            for (int i = 0; i < 300 && told("flee: ran") == 0; ++i) { const float was = y(); frame(); if (how >= 5 && (was + 6) * (y() + 6) < 0) CHECK(x() > 4); CHECK(how != 1 || y() > -7); CHECK(how != 3 || std::fabs(y() + hy) < g_shore); }
             CHECK(g_bumps == 0 && g_white == 0 && told("flee: ran") == (how == 2 || how == 4 ? 0 : 1));
-            if (how == 0) CHECK(y() < from - 8 && std::hypot(x(), y() - from) < 10.5f);
+            if (how == 0) CHECK(std::hypot(x(), y()) > 9 && std::hypot(x(), y() - from) < 13.5f);
             if (how == 1) CHECK(std::fabs(x()) > 4);
             if (how == 2 || how == 4) CHECK(near(y(), from) && near(x(), 0));
-            g_wall = g_shore = 1e9f;
+            CHECK(told(", no map") == 0);
+            if (how >= 5) { round += told(" 1 corners") + told(" 2 corners"); }
+            g_wall = g_shore = g_wall_to = 1e9f;
         }
+        CHECK(round > 0);
         // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both, and no hit that leaves it alive throws it.
         g_reach = "all";  // The Crawler is not one of the tested.
         CHECK(load(&api, handle) == 0);
