@@ -1255,6 +1255,34 @@ int main(int argc, char** argv) {
             g_restart = was;
         }
         g_navigation = true;
+        // From behind: every other one, along his trail, on Harder and up alone; not through a wall, nor with the navigation off.
+        const char* const kBehind = "(behind you, on your trail)";
+        for (int how = 0; how < 5; ++how) {
+            g_hero_state = 2;
+            g_navigation = how != 2;
+            start(how == 1 ? 0 : 10000);
+            const auto was = std::exchange(g_restart, nullptr);
+            for (float a = -30; a < 0; a += 0.1f) { put<float>(kHeroAt + kMobyPosition, a); frame(); }  // The camera looks the same way.
+            put<float>(kHeroAt + kMobyPosition, 0.0f);
+            if (how == 3) for (int i = 0; i < 3; ++i) { g_wall = 0.3f; g_wall_to = -10.0f; }
+            if (how == 4) g_hero_state = 7;  // He may be in the air as it comes.
+            g_log.clear();
+            g_asked = 1;
+            g_tick(g_tick_user, 0);
+            bool warned = false;
+            for (int i = 0; i < 20 * disc.ticks_per_second; ++i) { frame(); warned |= shows("WATCH YOUR BACK!"); }
+            const int came = told("wave: enemy "), back = told(kBehind);
+            CHECK(came >= 2 && warned == (back > 0));
+            CHECK(how == 0 || how == 4 ? back >= 1 && back <= came / 2 : back == 0);
+            for (std::size_t at = 0; (at = g_log.find("wave: enemy ", at)) != std::string::npos; ++at) {
+                const auto line = g_log.substr(at, g_log.find('\n', at) - at);
+                const float x = (float)std::atof(line.c_str() + line.find(" at ") + 4);
+                if (line.find(kBehind) != std::string::npos) CHECK(x <= -14 && x >= -28);
+            }
+            g_wall = g_wall_to = 1e9f;
+            g_restart = was;
+        }
+        g_navigation = true;
         g_hero_state = 0;
         put<float>(kHeroAt + kMobyPosition, 0.0f);
         // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both, and no hit that leaves it alive throws it.

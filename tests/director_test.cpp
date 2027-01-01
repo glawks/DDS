@@ -675,6 +675,32 @@ int main() {
         shut = false;
         trails.part();
         CHECK(trails.walk({36, 0, 0}, clear) == Trails::Step::Went && trails.links() == 1);
+        // From behind: along the trail, not too near, out of the camera's picture.
+        {
+            Trails way;
+            way.clear();
+            for (float x = -40; x <= 0; x += 0.5f) way.walk({x, 0, 0}, clear);
+            for (float y = 0; y <= 30; y += 0.5f) way.walk({0, y, 0}, clear);
+            TrailWalks walks;
+            const int at = way.nearest({0, 30, 0}, kTrailReach, 1);
+            walks.from(way, at, kBackFar);
+            int seen = 0;
+            for (float chance : {0.0f, 0.3f, 0.6f, 0.99f, 1.0f}) {
+                const int i = behind_him(way, walks, {0, 30, 0}, 1.5708f, chance);
+                CHECK(i >= 0 && walks.to(i) >= kBackNear && walks.to(i) <= kBackFar && way.point(i).at.y < 30 - kBackOff && way.point(i).at.y >= 0);
+                seen += way.point(i).at.y < 8;
+            }
+            CHECK(seen >= 1 && seen <= 4);
+            CHECK(behind_him(way, walks, {0, 30, 0}, -1.5708f, 0.5f) < 0);  // He looks back the way he came.
+            walks.from(way, at, 60);
+            const int corner = way.nearest({0, 0, 0}, 2, 1), far = way.nearest({-20, 0, 0}, 1.5f, 1);
+            CHECK(std::fabs(walks.to(far) - 50) < 2.5f && walks.to(way.nearest({-38, 0, 0}, 1.5f, 1)) == kNoWay);
+            int steps = 0, i = far;
+            bool round = false;
+            for (; i != at && steps < 99; ++steps) { i = walks.before(i); CHECK(i >= 0); round |= i == corner; }
+            CHECK(round && steps < 30);
+            CHECK(behind({0, 0, 0}, 3.1f, {5, 0, 0}) && behind({0, 0, 0}, -3.1f, {5, 1, 0}) && !behind({0, 0, 0}, 3.1f, {-5, -2, 0}));
+        }
         // Full: the longest not walked go first, with their links, and every link leads both ways.
         trails.clear();
         for (int row = 0; row < 30; ++row) { if (row % 2) go(200, 0, row * 4.0f); else go(0, 200, row * 4.0f); }

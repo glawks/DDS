@@ -23,6 +23,7 @@ inline constexpr float kTrailStep = 2.0f;    // From one point to the next,
 inline constexpr float kTrailMerge = 1.5f;   // and no second one this near another,
 inline constexpr float kTrailLevel = 1.8f;   // or this much over or under it.
 inline constexpr float kTrailGap = 12.0f;    // Over a jump or the like: linked if it can be walked and is no longer.
+inline constexpr float kTrailReach = 4.0f;   // His trail is his when it is this near him.
 inline constexpr float kTrailTold = 0.75f;   // His place is on the floor when it is this near it.
 
 // Ratchet's own states (hero_state.h in rac2-decomp) in which he is on his feet: stands, walks, crouches,
@@ -110,6 +111,13 @@ public:
         return best;
     }
 
+    // The point for where he is: the last he came by, which leads on, or else the nearest.
+    int under(const MapPoint& at) const {
+        return m_last >= 0 && flat(point(m_last).at, at) <= kTrailReach && std::fabs(point(m_last).at.z - at.z) <= kTrailLevel
+                   ? m_last
+                   : nearest(at, kTrailReach, kTrailLevel);
+    }
+
     bool linked(int a, int b) const {
         const auto& links = point(a).links;
         return std::find(links.begin(), links.end(), static_cast<std::int16_t>(b)) != links.end();
@@ -183,5 +191,95 @@ private:
     int m_last = -1;
     std::uint32_t m_clock = 0;
 };
+
+// How far each point is to walk from one, and which comes before it on the way there.
+class TrailWalks {
+public:
+    float to(int i) const { return i < static_cast<int>(m_away.size()) ? m_away[static_cast<std::size_t>(i)] : kNoWay; }
+    int before(int i) const { return m_before[static_cast<std::size_t>(i)]; }
+
+    void from(const Trails& trails, int start, float most) {
+        m_away.reserve(kTrailMost);
+        m_before.reserve(kTrailMost);
+        m_heap.reserve(kTrailMost * kTrailLinks);
+        m_away.assign(static_cast<std::size_t>(trails.size()), kNoWay);
+        m_before.assign(static_cast<std::size_t>(trails.size()), -1);
+        m_heap.clear();
+        m_away[static_cast<std::size_t>(start)] = 0.0f;
+        m_heap.push_back({0.0f, start});
+
+        while (!m_heap.empty()) {
+            std::pop_heap(m_heap.begin(), m_heap.end());
+            const Step now = m_heap.back();
+            m_heap.pop_back();
+
+            if (now.away > to(now.point)) {
+                continue;
+            }
+
+            for (const std::int16_t next : trails.point(now.point).links) {
+                if (next < 0) {
+                    continue;
+                }
+
+                const float away = now.away + Trails::flat(trails.point(now.point).at, trails.point(next).at);
+
+                if (away < to(next) && away <= most) {
+                    m_away[static_cast<std::size_t>(next)] = away;
+                    m_before[static_cast<std::size_t>(next)] = now.point;
+                    m_heap.push_back({away, next});
+                    std::push_heap(m_heap.begin(), m_heap.end());
+                }
+            }
+        }
+    }
+
+private:
+    struct Step {
+        float away;
+        int point;
+        bool operator<(const Step& other) const { return away > other.away; }
+    };
+
+    std::vector<float> m_away;
+    std::vector<int> m_before;
+    std::vector<Step> m_heap;
+};
+
+inline constexpr float kBackNear = 15.0f;    // One that comes up behind him starts this far back along his trail,
+inline constexpr float kBackFar = 28.0f;     // to this far,
+inline constexpr float kBackOff = 12.0f;     // and as the crow flies no nearer than this.
+inline constexpr float kBackTurn = 1.9f;     // Behind: this far off the way the camera looks, or more.
+inline constexpr int kBackTier = 1;          // From this difficulty on: Harder.
+
+// Whether a place is behind one at `from` who looks along `ahead` (radians).
+inline bool behind(const MapPoint& from, float ahead, const MapPoint& at) {
+    const float off = std::remainder(std::atan2(at.y - from.y, at.x - from.x) - ahead, 6.2831853f);
+    return std::fabs(off) >= kBackTurn;
+}
+
+// A point of his trail behind him for an enemy to come from, -1 for none. `walks` is from where he is, `chance`,
+// 0 to 1, picks which.
+inline int behind_him(const Trails& trails, const TrailWalks& walks, const MapPoint& him, float ahead, float chance) {
+    const auto good = [&](int i) {
+        return trails.point(i).used != 0 && walks.to(i) >= kBackNear && walks.to(i) <= kBackFar
+               && Trails::flat(trails.point(i).at, him) >= kBackOff && behind(him, ahead, trails.point(i).at);
+    };
+    int count = 0;
+
+    for (int i = 0; i < trails.size(); ++i) {
+        count += good(i);
+    }
+
+    int left = static_cast<int>(std::clamp(chance, 0.0f, 0.999f) * static_cast<float>(count));
+
+    for (int i = 0; i < trails.size(); ++i) {
+        if (good(i) && left-- == 0) {
+            return i;
+        }
+    }
+
+    return -1;
+}
 
 }  // namespace dds

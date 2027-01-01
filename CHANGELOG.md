@@ -2,6 +2,15 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.18.0
+
+Tested against a pretend game only.
+
+- **Some come up behind you**, on Harder and Very hard only: every other enemy of a wave, 15 to 28 units back along
+  where you walked, with "WATCH YOUR BACK!" on screen as it comes. Only where the floor, the walls and the room there
+  are checked just before and it can walk straight at you; else it comes as before. Needs Smarter navigation. In the
+  log those lines end with "(behind you, on your trail)".
+
 ## 0.17.0
 
 Tested against a pretend game only. It looks and plays like 0.16.0.
