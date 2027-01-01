@@ -518,6 +518,18 @@ int main() {
         for (int i = 0; i < 9999 / 60; ++i) c.thrown(1 / 60.0);
         t = 0.0;
         CHECK(until(Do::AskWay, 10) && t < 0.03);
+        // The flight: no blink, and on average far slower than it runs, so that it is caught.
+        c = Charge(kFlee);
+        double ran = 0;
+        int blinked = 0;
+        for (int i = 0; i < 60 * 60; ++i) {
+            const Do now = c.step(1 / 60.0, 5);
+            if (now == Do::AskWay) c.start();
+            if (now == Do::Launch) c.launch(kFleeRun);
+            ran += now == Do::Stop ? c.run() : 0;
+            blinked += c.lit();
+        }
+        CHECK(blinked == 0 && ran / 60 > 2 && ran / 60 < 4);
         // Three in a fight of 12 s, from 8 units off.
         c = Charge{};
         int runs = 0;

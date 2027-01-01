@@ -2,6 +2,7 @@
 //
 // The special enemies' own moves. The Overpaid Bodyguard rears back and blinks, then charges where Ratchet
 // was. The Caffeinated Intern hops in from side to side, jitters on the spot, blinks and darts at him.
+// The Runaway Vendor runs from him, and stops for breath.
 // When one starts, how it leans and how far it has run. No game memory here, so it can be tested alone.
 
 #pragma once
@@ -29,10 +30,18 @@ struct Move {
     double recover;
     double back;       // Leans: back,
     double down;       // and into the run.
+    bool flees = false;  // It runs from him: no warning, and it hits nobody.
 };
 
 inline constexpr Move kCharge{"charge", 1.0, 2.5, 4.0, 16.0, 0, 0.0, 0.75, 0.2, 4.0, 22.0, 0.1, 2.0, 0.5, 0.5, 0.3};
 inline constexpr Move kDash{"dash", 1.0, 2.5, 4.0, 16.0, 3, 0.7, 0.5, 0.12, 3.0, 24.0, 0.05, 1.6, 0.5, 0.25, 0.35};
+
+// Short runs with a longer stop after each, so that he catches it on foot.
+inline constexpr Move kFlee{"flee", 1.0, 1.5, 0.0, 10.0, 0, 0.0, 0.25, 0.25, 0.0, 13.0, 0.15, 0.0, 0.5, 0.0, 0.25, true};
+inline constexpr int kFleeRun = 10;    // Units at most,
+inline constexpr int kFleeLeast = 5;   // and at least: with less room it is cornered, and stays.
+// Straight away from him, or this far off it, to one side and the other: never back past him.
+inline constexpr double kFleeTurns[] = {0.4, -0.4, 0.0, 0.9, -0.9, 1.4, -1.4};
 
 inline constexpr double kLookAgain = 0.25;  // When the way was not clear.
 inline constexpr double kBlink = 0.3;      // From one blink to the next.
@@ -159,7 +168,7 @@ public:
     }
 
     // White, by turns, while it rears back.
-    bool lit() const { return m_phase == Phase::Rear && std::fmod(m_time, kBlink) < kBlink / 2.0; }
+    bool lit() const { return !m_move->flees && m_phase == Phase::Rear && std::fmod(m_time, kBlink) < kBlink / 2.0; }
 
 private:
     void enter(Phase phase) {

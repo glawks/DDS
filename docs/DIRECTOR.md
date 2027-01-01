@@ -239,6 +239,10 @@ first comes 1 s after it does, and 2.5 s lie between two: about three in a fight
 writes its place, pitch and heading.
 The Intern's (`kDash`) runs on the same code: at 4 to 16 units, up to three hops of 4 units, 55° to one side of him and
 then the other, 0.7 s jittering on the spot, 0.5 s with two blinks, and a dart at 24 units a second. It waits as long between two.
+The Vendor's (`kFlee`) too: with Ratchet within 10 units it runs up to 10 units at 13 a second, 23° to one side of straight
+away from him and the next time to the other, or up to 80° off where there is more room. It ends a unit short of a
+wall, an edge or bad floor, hits nobody and does not blink. At least 2 s lie between two runs, so it makes under 4 units
+a second on the whole. With no 5 units free any way it is cornered and stays. In between its own code fights on.
 
 Only kinds in `kChargers`, each after reading its code; others come without a move. `stance` says when each may start one
 and go on with it:
@@ -302,7 +306,7 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
   the difficulty from before is mostly of the damage taken, ammo and numbers.
 - **Only in tests against a pretend game** (`tests/load_test.cpp`): what 0.11.0 changed (reading the copies'
   data, moved homes, enemies let go of their ground, room to stand, the health bar and the limit on it), and
-  the arena rounds; the Intern's dash on anything but Oozla's Swamp Beasts, the charge on Maktar, and both as 0.14.2 has them.
+  the arena rounds; the Intern's dash on anything but Oozla's Swamp Beasts, the charge on Maktar, and the Vendor's flight.
 - **Only read in the decompiled code:** every entry of the registry. The log's `wave:` lines are there to
   confirm or correct them.
 - **Open:** random lag spikes were seen with 0.5.1. The cause is not known, and it may not be this mod.

@@ -1168,6 +1168,39 @@ int main(int argc, char** argv) {
             CHECK(y() > 1 && y() < 5 && g_white == 2 && g_bumps == (how == 0) && told(how == 0 ? "hit you" : "missed") == 1);
             CHECK(how != 0 || g_bump == std::ceil(4 * kSpecialKinds[kBerserker].damage));
         }
+        // The Vendor flees: in the open, by a wall, into a corner, with the water's edge behind it, with him far off.
+        for (int how = 0; how < 5; ++how) {
+            const auto again = std::exchange(g_restart, nullptr);
+            g_body = -1;
+            start(0);
+            g_restart = again;
+            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x50); put<std::uint8_t>(d + 0x50 + 0x14, 4); put<float>(d + 0x50, 40.0f); put<float>(moby_address(s) + kMobyScale, 1.0f); }
+            std::uint32_t m = 0;
+            g_asked_special = how == 0 ? 1 : kSpecials;  // Asked for in turn: it follows the Intern.
+            while (g_asked_special > 0) g_tick(g_tick_user, 0);
+            play(1);
+            CHECK(told("special: RUNAWAY VENDOR") >= 1);
+            for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[kCourier].size)) m = moby_address(s);
+            CHECK(m != 0);
+            g_body = (int)((m - kMobys) / kMobyBytes);
+            const float hx = get<float>(kHeroAt + kMobyPosition), hy = get<float>(kHeroAt + kMobyPosition + 4), hz = get<float>(kHeroAt + kMobyPosition + 8);
+            const auto x = [&] { return get<float>(m + kMobyPosition) - hx; };
+            const auto y = [&] { return get<float>(m + kMobyPosition + 4) - hy; };
+            put<std::uint8_t>(m + kMobyBehavior, 3);
+            put<float>(m + kMobyPosition, hx); put<float>(m + kMobyPosition + 4, hy - (how == 4 ? 14 : how == 2 ? 3 : 4)); put<float>(m + kMobyPosition + 8, hz);
+            const float from = y();
+            if (how == 1) g_wall = hy - 7;   // It has to go along it.
+            if (how == 2) g_wall = hy - 3.5f, g_shore = 3;  // No way out: water on both sides.
+            if (how == 3) g_shore = std::ceil((std::fabs(hy) + 8) / 4) * 4;
+            g_bumps = g_white = 0;
+            g_log.clear();
+            for (int i = 0; i < 300 && told("flee: ran") == 0; ++i) { frame(); CHECK(how != 1 || y() > -7); CHECK(how != 3 || std::fabs(y() + hy) < g_shore); }
+            CHECK(g_bumps == 0 && g_white == 0 && told("flee: ran") == (how == 2 || how == 4 ? 0 : 1));
+            if (how == 0) CHECK(y() < from - 8 && std::hypot(x(), y() - from) < 10.5f);
+            if (how == 1) CHECK(std::fabs(x()) > 4);
+            if (how == 2 || how == 4) CHECK(near(y(), from) && near(x(), 0));
+            g_wall = g_shore = 1e9f;
+        }
         // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both, and no hit that leaves it alive throws it.
         g_reach = "all";  // The Crawler is not one of the tested.
         CHECK(load(&api, handle) == 0);

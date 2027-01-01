@@ -273,6 +273,7 @@ struct State {
         Place from{};
         float turn = 0.0f;
         std::array<float, kRunMost + 1> floors{};
+        bool other_side = false;  // The next flight swerves the other way.
         bool lit = false;         // Drawn white.
 
         // How it takes a hit: where that is, 0 when unknown, and what it was before the move.
@@ -1449,7 +1450,7 @@ void make_special(const Reserve& reserve, int kind) {
     }
 
     state().specials.push_back({self.moby, self.oclass, kind, found});
-    state().specials.back().charge = Charge(kind == kBerserker ? kDash : kCharge);
+    state().specials.back().charge = Charge(kind == kBerserker ? kDash : kind == kCourier ? kFlee : kCharge);
     state().specials.back().react = block_of(self, kDataReact, kReactNoSmall + 1u);
     read_health(state().specials.back());
 }
@@ -2696,7 +2697,37 @@ void brace(State::OneSpecial& one, bool on) {
     write<std::uint8_t>(one.react + kReactNoSmall, on ? std::uint8_t{1} : one.no_small);
 }
 
-// The Bodyguard's charge or the Intern's dash: this tick of it. The game's own code goes on meanwhile, so that it is hit and
+// How far one can flee from `from` along `turn`: not up to the very edge or wall that ends it.
+int flee_way(const Place& from, float turn, std::array<float, kRunMost + 1>& floors) {
+    const int room = run_way(from, turn, kFleeRun + 1, floors);
+    return std::max(0, room - 1);
+}
+
+// The way to flee, with Ratchet `to_him`: the first with room for all of it, or else the one with the most.
+// False when it is cornered.
+bool choose_flight(State::OneSpecial& one, const Place& here, float to_him) {
+    const float side = one.other_side ? -1.0f : 1.0f;
+    int most = kFleeLeast - 1;
+
+    for (const double off : kFleeTurns) {
+        const float turn = to_him + 3.14159265f + side * static_cast<float>(off);
+        const int room = flee_way(here, turn, one.floors);
+
+        if (room > most) {
+            most = room;
+            one.turn = turn;
+        }
+
+        if (most >= kFleeRun) {
+            break;
+        }
+    }
+
+    one.other_side = !one.other_side;
+    return most >= kFleeLeast;
+}
+
+// The Bodyguard's charge, the Intern's dash or the Vendor's flight: this tick of it. The game's own code goes on meanwhile, so that it is hit and
 // animated as ever; where it is and how it leans are the mod's.
 void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     Charge& charge = one.charge;
@@ -2764,6 +2795,19 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         paint(false);
         return;
     case Charge::Do::AskWay:
+        if (charge.move().flees) {
+            look_for_run(here, static_cast<float>(kFleeRun) + 3.0f);
+
+            if (!can.starts || std::fabs(hero.z - here.z) > kLevelWith || !choose_flight(one, here, to_him)) {
+                charge.wait();
+                return;
+            }
+
+            charge.start();
+            one.from = at = here;
+            break;
+        }
+
         look_for_run(here, static_cast<float>(charge.move().far));
 
         // All the way to him, or not at all.
@@ -2799,6 +2843,11 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
             break;
         }
 
+        if (charge.move().flees) {
+            charge.launch(flee_way(at, one.turn, one.floors));
+            break;
+        }
+
         const int far = run_way(
             at, one.turn, static_cast<int>(std::ceil(away + charge.move().past)), one.floors
         );
@@ -2824,7 +2873,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         at.z += floor + part * (after - floor) - one.floors[0];
 
         // Into him, unless he is over it.
-        if (!charge.hopping() && !charge.struck()
+        if (!charge.hopping() && !charge.move().flees && !charge.struck()
             && flat_distance(at, hero) < static_cast<float>(charge.move().reach)
             && std::fabs(hero.z - at.z) < kRunHigh) {
             charge.strike();
@@ -2849,10 +2898,18 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
 
         if (next == Charge::Do::Stop) {
             char text[120];
-            std::snprintf(
-                text, sizeof text, "%s: %d hops, ran %.0f, %s", charge.move().name, charge.hops(), charge.run(),
-                charge.struck() ? "hit you" : "missed"
-            );
+
+            if (charge.move().flees) {
+                std::snprintf(
+                    text, sizeof text, "flee: ran %.0f, %.0f from you", charge.run(), flat_distance(at, hero)
+                );
+            } else {
+                std::snprintf(
+                    text, sizeof text, "%s: %d hops, ran %.0f, %s", charge.move().name, charge.hops(),
+                    charge.run(), charge.struck() ? "hit you" : "missed"
+                );
+            }
+
             state().mod->info(text);
         }
     }
@@ -2899,7 +2956,7 @@ void update_charges(const Place& hero) {
         }
 
         // On Jamming array's small planet it is turned another way, and runs are not over level ground.
-        if (one.kind != kCourier && (read<std::uint16_t>(one.moby + kMobyFlags) & kFlagOwnAxes) == 0) {
+        if ((read<std::uint16_t>(one.moby + kMobyFlags) & kFlagOwnAxes) == 0) {
             charge(one, *how, hero);
         }
     }
@@ -3720,4 +3777,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.14.2", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.15.0", dds::load)

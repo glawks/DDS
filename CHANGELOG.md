@@ -2,6 +2,15 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.15.0
+
+Seen in the real game with 0.14.2: glawks likes how hard the moves hit and their new timing, with three charges, almost
+four, from a Bodyguard under fire of the RYNO. What follows is tested against a pretend game only.
+
+- **The Runaway Vendor runs away**, on Oozla, Tabora and Maktar. Come within 10 units and it runs up to 10 away from
+  you, over safe floor only and short of edges and walls. It stops for breath after each run, so you can catch it, and
+  stays when cornered. As with the other moves, hits hurt it but don't stop it. Log lines: "flee: ran ...".
+
 ## 0.14.2
 
 From glawks's log of 0.14.1 and what they said of it. The changes are from the decompiled code and tested against a
