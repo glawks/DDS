@@ -25,6 +25,7 @@
 #include "openrac/games/rac2.hpp"
 #include "openrac/mod.hpp"
 #include "pacer.h"
+#include "pose.h"
 #include "ranks.h"
 #include "ground.h"
 #include "health_bar.h"
@@ -156,6 +157,7 @@ struct Sent {
     Place last;              // Where it was last seen,
     float far = 0.0f;        // this far from him.
     bool hurt = false;       // It was next to him as he lost health.
+    bool mended = false;     // Its pose was found broken, and said so.
 };
 
 // An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
@@ -973,8 +975,72 @@ void end_blend(std::uint32_t moby) {
     write<float>(moby + kMobyAnimTime, 0.0f);
 }
 
-void hold(const Reserve::Piece& piece) {
+// A copy has the original's numbers of what the game lends out, as the poses laid over its own: another
+// enemy's as soon as the original gives them back. And joints turned by data that is not its own, if any.
+void drop_lent(std::uint32_t moby, std::uint32_t bytes) {
+    write<std::uint32_t>(moby + kMobyLayers, 0);
+    const auto data = read<std::uint32_t>(moby + kMobyPvars);
+    std::uint32_t at = read<std::uint32_t>(moby + kMobyJointTurns);
 
+    for (int i = 0; at != 0 && i < 64; ++i) {
+        if (at < data || at + kJointTurnNext + 4u > data + bytes) {
+            write<std::uint32_t>(moby + kMobyJointTurns, 0);
+            state().mod->warn("class " + std::to_string(moby_class(moby)) + ": turned joints not its own, dropped");
+            return;
+        }
+
+        at = read<std::uint32_t>(at + kJointTurnNext);
+    }
+}
+
+// Starts animation `seq` from its first frame, -1 for the one it is in or goes to, with no blend. As the game's
+// anim_start_immediate, all from its class: nothing is left of where its copy was made.
+void fresh_pose(std::uint32_t moby, int seq) {
+    const auto info = read<std::uint32_t>(moby + kMobyClassInfo);
+    const int which = seq >= 0 ? seq : read<std::uint8_t>(moby + kMobyNextSeq);
+
+    if (!in_ram(info, kClassSeqAt + 4u * static_cast<std::uint32_t>(which + 1))
+        || which >= read<std::uint8_t>(info + kClassSeqs)) {
+        return;
+    }
+
+    const auto run = read<std::uint32_t>(info + kClassSeqAt + 4u * static_cast<std::uint32_t>(which));
+
+    if (!in_ram(run, kSeqFrameAt + 8u) || read<std::uint8_t>(run + kSeqFrames) == 0) {
+        return;
+    }
+
+    const std::uint32_t second = read<std::uint8_t>(run + kSeqFrames) > 1 ? 1u : 0u;
+    const auto first = read<std::uint32_t>(run + kSeqFrameAt);
+    const auto next = read<std::uint32_t>(run + kSeqFrameAt + 4u * second);
+
+    if (!in_ram(first, kPoseHead) || !in_ram(next, kPoseHead)) {
+        return;
+    }
+
+    write<std::uint8_t>(moby + kMobySeq, static_cast<std::uint8_t>(which));
+    write<std::uint8_t>(moby + kMobyNextSeq, static_cast<std::uint8_t>(which));
+    write<std::uint8_t>(moby + kMobyFrame, 0);
+    write<std::uint8_t>(moby + kMobyNextFrame, static_cast<std::uint8_t>(second));
+    write<std::uint32_t>(moby + kMobyFrameAt, first);
+    write<std::uint32_t>(moby + kMobyNextFrameAt, next);
+    write<float>(moby + kMobyAnimTime, 0.0f);
+    write<float>(moby + kMobyAnimSpeed, 1.0f);
+    write<float>(moby + kMobyAnimRate, read<float>(first));
+    write<std::uint8_t>(
+        moby + kMobyAnimFlags, static_cast<std::uint8_t>(read<std::uint8_t>(moby + kMobyAnimFlags) & ~kAnimEnded)
+    );
+}
+
+bool good_pose(std::uint32_t moby, std::uint32_t frame_at) {
+    const auto info = read<std::uint32_t>(moby + kMobyClassInfo);
+    const auto frame = read<std::uint32_t>(moby + frame_at);
+    return in_ram(info, kClassJoints + 1u) && in_ram(frame, kPoseHead + kPoseMost)
+           && pose_fits(read<std::uint8_t>(info + kClassJoints),
+                        [&](std::uint32_t off) { return read<std::uint8_t>(frame + off); });
+}
+
+void hold(const Reserve::Piece& piece) {
     write<std::uint16_t>(
         piece.moby + kMobyFlags,
         static_cast<std::uint16_t>((piece.flags | kFlagHidden | kFlagNoUpdate) & ~kFlagsTarget)
@@ -1201,6 +1267,8 @@ int release(const Reserve& reserve, const Place& to, const Place& hero) {
     for (const Reserve::Piece& piece : reserve.pieces) {
         write<std::uint16_t>(piece.moby + kMobyFlags, piece.flags);
         write<std::uint32_t>(piece.moby + kMobyCollision, piece.collision);
+        drop_lent(piece.moby, piece.bytes);
+        fresh_pose(piece.moby, &piece == &reserve.pieces[0] && reserve.freed != nullptr ? reserve.freed->runs : -1);
     }
 
     if (reserve.freed != nullptr) {
@@ -1390,6 +1458,7 @@ bool can_hold(int slot, const Parts& parts) {
     const std::uint32_t moby = moby_at(slot);
     std::vector<int> slots;
     return in_ram(moby, kMobyBytes)
+           && set_up(moby_class(moby), read<std::uint8_t>(moby + kMobyState), read<std::uint8_t>(moby + kMobyBehavior))
            && (read<std::uint16_t>(moby + kMobyFlags) & kFlagNoUpdate) == 0 && parts.of(slot, slots);
 }
 
@@ -1639,7 +1708,8 @@ void set_enemy_count(int level) {
             unfit += !fits;
             unheld += fits && !holds.back();
             asleep += fits && !holds.back()
-                      && (read<std::uint16_t>(moby_at(enemy.slot) + kMobyFlags) & kFlagNoUpdate) != 0;
+                      && ((read<std::uint16_t>(moby_at(enemy.slot) + kMobyFlags) & kFlagNoUpdate) != 0
+                          || read<std::uint8_t>(moby_at(enemy.slot) + kMobyState) == 0);
         }
 
     };
@@ -1753,6 +1823,7 @@ void set_enemy_count(int level) {
         if (moby.key < 0 && (moby.flags & OPENRAC_MOBY_DEAD) == 0 && in_ram(moby_at(moby.slot), kMobyBytes)
             && !std::binary_search(before.begin(), before.end(), moby.slot)) {
             end_blend(moby_at(moby.slot));
+            write<std::uint32_t>(moby_at(moby.slot) + kMobyLayers, 0);
         }
     }
 
@@ -2900,6 +2971,36 @@ void hunt_sent(const Place& hero) {
     }
 }
 
+// Every tick: one sent whose pose can't be its class's would crash the game at its next change of animation.
+// It starts the animation it is in anew, and the log says what was wrong.
+void mend_poses() {
+    for (Sent& sent : state().sent) {
+        if (!still_there(sent.moby, sent.oclass) || good_pose(sent.moby, kMobyFrameAt)
+            || !good_pose(sent.moby, kMobyNextFrameAt)) {
+            continue;
+        }
+
+        if (!sent.mended) {
+            sent.mended = true;
+            const auto frame = read<std::uint32_t>(sent.moby + kMobyFrameAt);
+            const bool there = in_ram(frame, kPoseHead);
+            char text[200];
+            std::snprintf(
+                text, sizeof text, "pose: class %d had a broken one, mended: animation %d to %d, frame %d at 0x%X (size %d, %d, %d), "
+                "state %d/%d",
+                sent.oclass, read<std::uint8_t>(sent.moby + kMobySeq), read<std::uint8_t>(sent.moby + kMobyNextSeq),
+                read<std::uint8_t>(sent.moby + kMobyFrame), static_cast<unsigned>(frame),
+                there ? read<std::int16_t>(frame + 6u) : 0, there ? read<std::int16_t>(frame + 10u) : 0,
+                there ? read<std::int16_t>(frame + 14u) : 0, read<std::uint8_t>(sent.moby + kMobyState),
+                read<std::uint8_t>(sent.moby + kMobyBehavior)
+            );
+            state().mod->warn(text);
+        }
+
+        fresh_pose(sent.moby, -1);
+    }
+}
+
 void report_sent(const Place& hero) {
     for (Sent& sent : state().sent) {
         if (sent.ticks <= 0) {
@@ -3060,6 +3161,7 @@ void update_waves() {
     const Place hero = place_of(moby);
     update_charges(hero);
     hunt_sent(hero);
+    mend_poses();
     report_sent(hero);
 
     if (look_around(hero)) {
@@ -3577,4 +3679,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.14.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.14.1", dds::load)

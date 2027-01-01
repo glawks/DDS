@@ -11,6 +11,7 @@
 #include "reinforcements.h"
 #include "relief.h"
 #include "charge.h"
+#include "pose.h"
 #include "ranks.h"
 
 #define CHECK(c) \
@@ -458,6 +459,22 @@ int main() {
         const auto roof = [] (float z) { return Face{{{-9, -9, z}, {9, -9, z}, {0, 9, z}}, {0, 0, -1}}; };
         CHECK(room(roof(3), 1) && !room(roof(2), 1) && room(roof(2), 0) && room(roof(0), 1));
         CHECK(room({{{-9, -9, -6}, {9, -9, 6}, {0, 20, 0}}, {-0.55f, 0, 0.83f}}, 1));
+    }
+    // A frame of a class with 3 joints, one scale and one move; and what can't be one.
+    {
+        unsigned char frame[64] = {};
+        const auto fits = [&](int joints) { return pose_fits(joints, [&](std::uint32_t off) { return frame[off]; }); };
+        frame[6] = 3, frame[10] = 1, frame[14] = 1;
+        frame[16 + 3 * 8 + 6] = 2, frame[16 + 4 * 8 + 6] = 0;
+        CHECK(fits(3) && !fits(0) && !fits(5));
+        frame[16 + 4 * 8 + 6] = 3;  // No such joint.
+        CHECK(!fits(3));
+        frame[16 + 4 * 8 + 6] = 1, frame[14] = 4;
+        CHECK(!fits(3));
+        frame[14] = 1, frame[6] = 2;  // Too small for all that.
+        CHECK(!fits(3));
+        frame[6] = 3, frame[11] = 0xFF;
+        CHECK(!fits(3));
     }
     // The charge: not at once, a warning, a run as long as it is told, and a rest.
     {

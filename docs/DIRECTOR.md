@@ -228,6 +228,10 @@ quickest, with at most a second's worth or 12% in one go. It goes by the health 
 the game throws away cost the player nothing. Smaller hits hardly stagger it, as the game goes by the share
 of health a hit takes. What one loses without reading a hit is held to the same limit and the rest given back.
 
+One that comes starts an animation of its class afresh (`fresh_pose`), and `mend_poses` checks each sent one's pose every
+tick (`src/pose.h`): a pose with joints its class has not crashes the game at its next change of animation. Enemies that the
+game has not set up yet (state 0) are not held, except kinds that are set up anew as they come.
+
 The Bodyguard has a move of its own (`kCharge` in `src/charge.h`): when Ratchet is 6 to 16 units off with a clear
 way over safe floor, it rears back for 0.9 s, blinking white, then runs at 16 units a second along the line it
 had 0.2 s before, 4 units past him. It hits once, as hard as its bite, unless he is 1.6 units over it. 6 s

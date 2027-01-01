@@ -55,6 +55,7 @@ constexpr std::uint32_t kStack = 0xE0000000u;
 constexpr int kEnemies = 10, kGun = 22, kRow = 7;
 
 std::uint8_t* g_mem;
+bool g_unset = false;  // The game has not set the level's enemies up yet.
 int g_kind = 2466;  // The class of the level's enemies: one that is let go of its ground in a wave.
 const Disc* g_disc;
 int g_level = 1, g_phase = OPENRAC_PLAY_PLAYING;
@@ -361,6 +362,8 @@ void lay_game() {
         put<std::uint32_t>(moby_address(i) + kMobyPvars, original_data(i));
         put<std::uint16_t>(moby_address(i) + kMobyFlags, 0x5430);
         put<std::uint32_t>(moby_address(i) + kMobyCollision, 0x1234u);
+        if (g_kind != 2466) put<std::uint8_t>(moby_address(i) + kMobyState, g_unset ? 0 : 1);
+        put<std::uint32_t>(moby_address(i) + kMobyLayers, 0x6F0000u);  // Lent by the game.
         // In the middle of a blend from kept pose 3.
         put<std::uint8_t>(moby_address(i) + kMobySeq, kSeqKept), put<std::uint8_t>(moby_address(i) + kMobyFrame, 3);
         put<std::uint8_t>(moby_address(i) + kMobyNextSeq, 7), put<std::uint8_t>(moby_address(i) + kMobyNextFrame, 2);
@@ -749,6 +752,60 @@ int main(int argc, char** argv) {
                 CHECK(get<std::uint32_t>(m + kMobyFrameAt) == 0x6E1000u && get<float>(m + kMobyAnimRate) == 0.25f);
             }
         }
+        // One that comes starts an animation of its class afresh, and a broken pose is mended the same tick.
+        {
+            constexpr std::uint32_t kRun = 0x6E2000u, kOne = 0x6E3000u, kTwo = 0x6E4000u, kBad = 0x6E5000u;
+            const auto frame_of = [](std::uint32_t at, float rate, int size, int moves, int joint) {
+                put<float>(at, rate);
+                put<std::int16_t>(at + 6, (std::int16_t)size);
+                put<std::int16_t>(at + 14, (std::int16_t)moves);
+                for (int i = 0; i < moves; ++i) put<std::uint8_t>(at + 16 + (4 + i) * 8 + 6, (std::uint8_t)joint);
+            };
+            start(0);
+            put<std::uint8_t>(kEnemyInfo + kClassJoints, 4);
+            put<std::uint8_t>(kEnemyInfo + kClassSeqs, 8);
+            put<std::uint32_t>(kEnemyInfo + kClassSeqAt + 4 * 7, kRun);
+            put<std::uint8_t>(kRun + kSeqFrames, 5);
+            put<std::uint32_t>(kRun + kSeqFrameAt, kOne);
+            put<std::uint32_t>(kRun + kSeqFrameAt + 4, kTwo);
+            frame_of(kOne, 0.5f, 3, 2, 3);
+            frame_of(kTwo, 0.5f, 2, 0, 0);
+            frame_of(kBad, 0.5f, 9, 2, 4);  // Of a class with more joints.
+            g_asked = 1;
+            g_tick(g_tick_user, 0);
+            play(4);
+            CHECK(!out().empty() && told("pose:") == 0);
+            for (int s : out()) {
+                const auto m = moby_address(s);
+                const auto fresh = [&] { return get<std::uint8_t>(m + kMobySeq) == 7 && get<std::uint8_t>(m + kMobyFrame) == 0 && get<std::uint32_t>(m + kMobyFrameAt) == kOne && get<std::uint32_t>(m + kMobyNextFrameAt) == kTwo && get<std::uint32_t>(m + kMobyLayers) == 0; };
+                CHECK(fresh());
+                g_log.clear();
+                for (int i = 0; i < 2; ++i) {
+                    put<std::uint8_t>(m + kMobySeq, kSeqKept);
+                    put<std::uint32_t>(m + kMobyFrameAt, kBad);
+                    frame();
+                    CHECK(fresh() && told("pose: class 2466 had a broken one") == 1);
+                }
+            }
+        }
+        // One that the game has not set up is not held: it would fight unseen.
+        for (const int kind : {2502, 2638, 2633}) {
+            g_kind = kind;
+            g_unset = true;
+            g_reach = "all";
+            CHECK(load(&api, handle) == 0);
+            g_log.clear();
+            start(0);
+            CHECK(told(" 0 held back") == 1 && told("0 not awake yet") == 0);
+            g_unset = false;
+            g_log.clear();
+            start(0);
+            CHECK(told(" 0 held back") == 0);
+        }
+        g_kind = 2466;
+        g_reach = "tested";
+        g_untested_copies = 0;
+        CHECK(load(&api, handle) == 0);
         // A wave waits while he is over a gap, and comes once he is back.
         start(0);
         play(65);

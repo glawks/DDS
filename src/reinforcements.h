@@ -126,6 +126,7 @@ struct Freed {
     std::uint32_t ground = 0;            // f32: the height of its ground, 0 for none.
     std::uint32_t chase = 0;             // s32: frames it goes on hunting unseen, 0 for none;
     std::uint32_t alarm = 0;             // and the u8 that is 3 for one that attacks at once.
+    int runs = -1;                       // The animation it comes in, -1 for its own.
 };
 
 inline constexpr int kChase = 3600;
@@ -151,7 +152,7 @@ inline constexpr Freed kFreed[] = {
      {0x248, 0x24C, 0x284, 0x28C, 0x298, 0x2A8, 0x2BC, 0x2C8}, {0x360}, {0x238, 0x23C}, 0},
     // Crawler: the volumes it sees by, its paths, whom it waits for; and the wait before it digs itself out.
     {2502, 0x490, {0x400, 0x404, 0x410, 0x414, 0x418, 0x41C, 0x420, 0x424, 0x428, 0x42C, 0x468},
-     {0x440}, {0x210, 0x3E0, 0x3F0}, {}, 0, 0x434, 0x448, 0x40C},
+     {0x440}, {0x210, 0x3E0, 0x3F0}, {}, 0, 0x434, 0x448, 0x40C, 9},
 };
 
 inline const Freed* freed(int oclass) {
@@ -189,6 +190,13 @@ inline Wake wake(int oclass, int state, int behavior) {
         default:
             return {};
     }
+}
+
+// Whether one may be held and sent as it is: in state 0 the game has not set it up yet. Sent like that, Crawlers
+// of a part of Tabora that was not loaded fought unseen (0.13.2). Only those set up anew as they come may.
+inline bool set_up(int oclass, int state, int behavior) {
+    const Wake up = wake(oclass, state, behavior);
+    return state != 0 || (up.now && up.state == 0);
 }
 
 // Some kinds are blind without their area: they look for him with a height limit of 0, which nothing is ever

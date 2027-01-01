@@ -2,6 +2,19 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.14.1
+
+From glawks's crash report and log of 0.13.2 on Tabora. The fixes are tested against a pretend game only.
+
+- **The Tabora crash again.** 0.13.2 did not cure it. Both reports stop at the same call: a sent Crawler blending into
+  its very first attack, from a pose whose joints are not its own. How the pose goes bad is not known. So one that
+  comes now starts an animation of its own class with no blend, and a Crawler already in the one it attacks with,
+  so that the game skips that call. Copies also drop poses the game had lent their originals.
+- **Every sent enemy's pose is checked each tick**, and one that can't be its class's is replaced before the game uses
+  it. The log says so: "pose: class ... had a broken one, mended".
+- **Unseen enemies.** The last two Crawlers sent had never been set up by the game: they belong to another part of
+  Tabora. Enemies like that are no longer held for waves, of any kind, unless they are set up anew as they come.
+
 ## 0.14.0
 
 Seen in the real game: the Bodyguard's charge and the Intern's dash on Oozla's Swamp Beasts. What follows is from the
