@@ -137,8 +137,8 @@ inline constexpr Freed kFreed[] = {
     // Swamp Beast: its areas to see by, its start, chase and jump paths, its movement's and its fall's
     // path, where it walks off to; and whether it starts as if jumping.
     {2466, 0x3A0, {0x390, 0x394, 0x398, 0x308, 0x30C, 0x364, 0x14C, 0xDC, 0x380}, {0x374}, {0x200}, {0x388}, 0x200},
-    {2501, 0x35C, {0x320, 0x328}, {}, {0x340, 0x350}, {}, 0},  // Brute: its route, and the squad it calls.
-    {2638, 0x2EC, {0x210, 0x218}, {}, {0x2E0}, {}, 0},       // Chickenbot: its target and its area.
+    {2501, 0x390, {0x320, 0x328}, {}, {0x340, 0x350}, {}, 0},  // Brute: its route, and the squad it calls.
+    {2638, 0x340, {0x210, 0x218}, {}, {0x2E0}, {}, 0},       // Chickenbot: its target and its area.
     // From rac2-decomp alone (guard.h, guard_init_check, guard_update; crawler.h, UpdateTaboraChaseEnemyAI).
     // Elite Henchman: its areas, points and paths, whom it hides or walks behind, rides on and calls;
     // and that it hides, waits to be called, rides, plays or patrols.
@@ -191,6 +191,66 @@ inline Wake wake(int oclass, int state, int behavior) {
     }
 }
 
+// Some kinds are blind without their area: they look for him with a height limit of 0, which nothing is ever
+// under (weapon_is_target_in_range in rac2-decomp). So while he is near, the mod keeps them at it, with their
+// own states and timers. What to do to one this tick:
+struct Hunt {
+    int state = -1;           // Starts this state, -1 to let it go on;
+    int behavior = -1;        // takes up this behavior, -1 to keep its own;
+    std::uint32_t timer = 0;  // and keeps the frames here in its data at `frames`, 0 for none.
+    int frames = 0;
+    bool word = false;        // An s32, not an s16.
+};
+
+inline constexpr float kHunts = 30.0f;     // Starts from this near,
+inline constexpr float kHuntsTo = 40.0f;   // goes on up to here,
+inline constexpr float kHuntsUp = 10.0f;   // and no farther than this over or under him.
+
+inline Hunt hunt(int oclass, int state, int behavior, float far, float up) {
+    const bool level = (up < 0.0f ? -up : up) <= kHuntsUp;
+    const bool on = level && far <= kHuntsTo;
+    const bool start = level && far <= kHunts;
+
+    switch (oclass) {
+        case 2501:
+            // Brute: with frames left since it last saw him, it sees him.
+            return on && state != 0 ? Hunt{-1, -1, 0x386, 60} : Hunt{};
+        case 2638:
+            // Chickenbot: calm or looking about it starts to run at him, and it does not lose him.
+            if (start && state != 0 && state < 11 && (behavior == 0 || behavior == 1)) {
+                return {9, 2, 0x33A, 60};
+            }
+
+            return on && state != 0 && behavior == 2 ? Hunt{-1, -1, 0x33A, 60} : Hunt{};
+        case 3747:
+        case 3748: {
+            // The guards shoot in turns that go on by themselves; only their "fights" stops them when they
+            // see nobody. In "looks for him" (1) they shoot as well.
+            const bool second = oclass == 3748;
+            const std::uint32_t timer = second ? 0x240u : 0u;  // That one calms down in time.
+            const bool idle = second ? state == 1 || (state >= 7 && state <= 17 && state != 15)
+                                     : (state >= 1 && state <= 9) || state == 16;
+
+            if (state == 0 || behavior < 0 || behavior > 2) {
+                return {};
+            }
+
+            if (!on) {
+                return behavior != 0 && !idle ? Hunt{second ? 13 : 9, 1} : Hunt{};
+            }
+
+            if (idle) {
+                // Waits for a clear line, or notices him; then shoots.
+                return start ? Hunt{second ? 19 : 21, 1, timer, 600, true} : Hunt{};
+            }
+
+            return {-1, 1, timer, 600, true};
+        }
+        default:
+            return {};
+    }
+}
+
 // How far Ratchet may be from where the level put an enemy for it to be sent to him; one that keeps
 // to its ground also comes no farther than that from it.
 inline constexpr float kRoamsNear = 80.0f;
@@ -207,8 +267,9 @@ inline bool worth_a_try(int oclass, bool all) {
 // ---- How they did ----
 
 enum class Outcome {
-    Fought,    // Hit, or dead.
+    Fought,    // Next to him as he was hurt.
     Closed,    // Came at him.
+    Shot,      // Hit or killed before it did either: says nothing of its kind.
     Other,     // Went, but not toward him, or stood and did something: he may have run, or it shoots.
     Stood,     // Did nothing.
     Vanished,  // Gone, and nobody killed it.
@@ -216,32 +277,38 @@ enum class Outcome {
 
 inline const char* outcome_name(Outcome outcome) {
     static const char* const kNames[] = {
-        "fought", "came at you", "did something else", "stood still", "vanished by itself"
+        "fought", "came at you", "was shot first", "did something else", "stood still", "vanished by itself"
     };
     return kNames[static_cast<int>(outcome)];
 }
 
 struct Report {
     bool there = true;
+    bool hurt = false;   // It was next to Ratchet as he lost health.
     bool hit = false;    // By anything, or killed.
     bool stirred = false;  // Its state changed: it did not only stand.
-    float went = 0.0f;   // From where it came,
+    float went = 0.0f;   // From where it came, up to where it was last,
     float before = 0.0f; // and how far from Ratchet it was then,
-    float now = 0.0f;    // and is.
+    float now = 0.0f;    // and was last.
 };
 
 inline Outcome judge(const Report& report) {
-    if (report.hit) {
+    if (report.hurt) {
         return Outcome::Fought;
+    }
+
+    // Not when only Ratchet moved.
+    if ((report.there || report.hit) && report.went >= 2.0f
+        && (report.now < 7.0f || report.now < report.before - 3.0f)) {
+        return Outcome::Closed;
+    }
+
+    if (report.hit) {
+        return Outcome::Shot;
     }
 
     if (!report.there) {
         return Outcome::Vanished;
-    }
-
-    // Not when only Ratchet moved.
-    if (report.went >= 2.0f && (report.now < 7.0f || report.now < report.before - 3.0f)) {
-        return Outcome::Closed;
     }
 
     return report.went >= 3.0f || report.stirred ? Outcome::Other : Outcome::Stood;
@@ -252,7 +319,7 @@ class Tallies {
 public:
     struct Tally {
         int oclass = -1;
-        std::array<int, 5> times{};  // Of each Outcome.
+        std::array<int, 6> times{};  // Of each Outcome.
 
         int count(Outcome outcome) const { return times[static_cast<std::size_t>(outcome)]; }
         bool given_up() const {

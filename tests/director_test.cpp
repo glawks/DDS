@@ -394,11 +394,12 @@ int main() {
         CHECK(kept_by(2460, -1, number) == 0x250 && kept_by(2460, 3, number) == kByPath && kept_by(2859, 3, number) == kByKind);
 
         // {there, hit, stirred, went, before, now}
-        CHECK(judge({true, true, false, 0, 12, 12}) == Outcome::Fought && judge({false, true, true, 0, 12, 0}) == Outcome::Fought);
-        CHECK(judge({false, false, true, 0, 12, 0}) == Outcome::Vanished && judge({true, false, false, 0.5f, 12, 12}) == Outcome::Stood);
-        CHECK(judge({true, false, true, 6, 12, 6}) == Outcome::Closed && judge({true, false, true, 6, 12, 30}) == Outcome::Other);
-        CHECK(judge({true, false, false, 0, 12, 2}) == Outcome::Stood);  // Only Ratchet came nearer.
-        CHECK(judge({true, false, true, 0, 12, 12}) == Outcome::Other);  // It may shoot from there.
+        CHECK(judge({true, false, true, false, 0, 12, 12}) == Outcome::Shot && judge({false, false, true, true, 0, 12, 0}) == Outcome::Shot);
+        CHECK(judge({true, true, true, false, 0, 12, 12}) == Outcome::Fought && judge({false, false, true, true, 6, 12, 5}) == Outcome::Closed);
+        CHECK(judge({false, false, false, true, 0, 12, 0}) == Outcome::Vanished && judge({true, false, false, false, 0.5f, 12, 12}) == Outcome::Stood);
+        CHECK(judge({true, false, false, true, 6, 12, 6}) == Outcome::Closed && judge({true, false, false, true, 6, 12, 30}) == Outcome::Other);
+        CHECK(judge({true, false, false, false, 0, 12, 2}) == Outcome::Stood);  // Only Ratchet came nearer.
+        CHECK(judge({true, false, false, true, 0, 12, 12}) == Outcome::Other);  // It may shoot from there.
         Tallies t;
         CHECK(!t.given_up(5));
         t.add(5, Outcome::Stood); t.add(5, Outcome::Vanished); t.add(5, Outcome::Other); t.add(5, Outcome::Stood);
@@ -430,6 +431,22 @@ int main() {
     CHECK(worth_a_try(2921, true) && !worth_a_try(3889, true) && !worth_a_try(4095, true));
     CHECK(wake(3747, 27, 5).now && wake(3747, 27, 5).state == 0 && !wake(3748, 0, 0).now && wake(3748, 1, 8).show);
     CHECK(wake(2502, 1, 0).state == 3 && !wake(2502, 0, 0).now && !wake(2502, 8, 0).now);
+    // Blind without their area, kept at him. None is touched before it is set up, while hit, or far off.
+    {
+        for (const Freed& one : kFreed) for (int st = 0; st < 32; ++st) for (int be = 0; be < 9; ++be) for (float far : {5.0f, 35.0f, 60.0f}) {
+            const Hunt next = hunt(one.oclass, st, be, far, 0);
+            CHECK(next.timer + (next.word ? 4 : 2) <= one.bytes && (next.state < 0 || next.behavior >= 0));
+            if (st == 0 || (be > 2 && one.oclass != 2501)) CHECK(next.state == -1 && next.behavior == -1 && next.timer == 0);
+            // What it starts is left alone the tick after.
+            if (next.state >= 0) CHECK(hunt(one.oclass, next.state, next.behavior, far, 0).state == -1);
+        }
+        CHECK(hunt(2638, 1, 0, 10, 0).state == 9 && hunt(2638, 1, 0, 35, 0).state == -1 && hunt(2638, 1, 0, 10, -11).state == -1);
+        CHECK(hunt(2638, 9, 2, 35, 0).timer == 0x33A && hunt(2638, 9, 2, 41, 0).timer == 0 && hunt(2638, 13, 4, 5, 0).state == -1);
+        CHECK(hunt(2501, 1, 0, 10, 0).timer == 0x386 && hunt(2466, 1, 1, 10, 0).timer == 0);
+        // The guards: calm, they start to shoot; fighting, they go on, but not at one who left.
+        CHECK(hunt(3747, 1, 0, 10, 0).state == 21 && hunt(3747, 22, 2, 10, 0).behavior == 1 && hunt(3747, 22, 1, 50, 0).state == 9);
+        CHECK(hunt(3748, 1, 0, 10, 0).state == 19 && hunt(3748, 21, 2, 10, 0).timer == 0x240 && hunt(3748, 21, 1, 50, 0).state == 13);
+    }
     // Room to stand: a wall two away, one at one away, a thin post between two lines, a low roof, a
     // slope, and a crate beside it but not under its chin.
     {

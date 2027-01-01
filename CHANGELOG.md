@@ -2,6 +2,21 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.13.1
+
+From a log of 0.13.0 on Maktar and Tabora. The fixes are tested against a pretend game only.
+
+Seen in the real game with 0.13.0: Spitting Dune Crawlers are held, wake and move on Tabora, and the Intern there took
+29 hits in 6.1 s. On Maktar the enemies sent ignored the player.
+
+- **Sent Chickenbots and Brutes go for you.** Let go of their own area, they look for you with a height limit of 0
+  in the game's code, which nothing can pass, so they were blind until hit. The mod now keeps them after you while
+  you are within 40 units and 10 up or down.
+- The same for the Elite Henchmen and Brutes, Class II of Boldan and Snivelak, which had the same fault in 0.13.0.
+  They shoot from where they come; they do not run at you.
+- The log no longer calls an enemy that was only shot "fought", and says how far below its arrival an enemy or a
+  special one was, so that a fall off an edge can be told from a kill.
+
 ## 0.13.0
 
 Tested against a pretend game only, like 0.12.0.

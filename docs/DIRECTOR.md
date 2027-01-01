@@ -178,11 +178,17 @@ each kind that is copied, where those numbers are. As a copy is held, they are r
 Some kinds did not wake when they were copied beside their originals (`kNoCopy` in `src/game.h`). With All
 possible, those that the mod knows how to wake (2502 Spitting Dune Crawler, 3747 Elite Henchman, 3748 Brute,
 Class II), and two that fight on other levels (2921 Protopet, 3809 Receiver Bot), are held for the waves only.
-This comes from reading the decomp; nobody has seen it in the game yet.
+This comes from reading the decomp. A log of 0.13.0 shows the Crawlers waking and moving on Tabora; nobody has
+seen the others yet.
 
 `kFreed` in the same file lists kinds that are let go when they come (2466 Swamp Beast, 2501 Brute, 2638
 Chickenbot): the numbers that tie them become -1, which their code takes as "no area" and then sees by
-distance. They count as free, whatever their numbers. One that waits in water, a drop ship or on its way in
+distance. For the Brutes, Chickenbots and guards that is not enough: they pass a height limit of 0 with it,
+which nothing is ever under, so without an area they never see the player (0.13.0 on Maktar: every one sent
+ignored him). `hunt` in the same file therefore tells every tick, while the player is within 30 units (40 once
+it fights) and 10 up or down, how to keep such a one at him: the Brute's "saw him lately" timer is kept up, a
+calm Chickenbot is started on its chase and its "lost him" timer kept up, and a guard is started on its round of
+shots with the behavior that does not stop for want of a target. They count as free, whatever their numbers. One that waits in water, a drop ship or on its way in
 is put in the state in which it fights; a Swamp Beast is set up anew by the game's own code, where it came.
 One sent that has no health left for 5 s but is still there is taken away by the mod, as a kill. A Swamp Beast with nobody in sight walks to its home, so its home is
 kept at the player. The Brute's and Chickenbot's part is from the OpenRAC Commando fork, seen working by its
@@ -194,8 +200,10 @@ took that for a bad address: it moved no homes, judged every enemy tied, and fou
 
 Distance stands in for the real areas, which have no OpenRAC call and lie elsewhere on each disc.
 
-Ten seconds after each arrival the enemy is judged: fought (hit or killed), came at the player, did
-something else, stood still, or vanished by itself. A kind that stood or vanished four times and never
+Ten seconds after each arrival the enemy is judged: fought (next to the player as he was hurt), came at
+the player, was shot first (hit or killed before either, which says nothing of its kind; before 0.13.1 this
+counted as fought and hid that the Chickenbots were blind), did something else, stood still, or vanished by
+itself. A kind that stood or vanished four times and never
 fought or came is not sent again until the game is restarted. Reading an enemy's area as free when it
 is not would show here as "stood still" or "vanished".
 

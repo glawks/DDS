@@ -152,6 +152,10 @@ struct Sent {
     bool died = false;       // and the game has recorded its death.
     int fallen = 0;          // Looks since its health was gone without that.
     std::uint32_t lead = 0;  // The place in its data that it walks to, kept at Ratchet; 0 for none.
+    bool freed = false;      // Let go of its ground: some of those have to be kept at him (hunt).
+    Place last;              // Where it was last seen,
+    float far = 0.0f;        // this far from him.
+    bool hurt = false;       // It was next to him as he lost health.
 };
 
 // An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
@@ -471,6 +475,10 @@ void take_damage(Original original, std::int32_t amount) {
 
         for (Watched& one : state().watched) {
             one.foe.hurt_him();
+        }
+
+        for (Sent& sent : state().sent) {
+            sent.hurt |= sent.ticks > 0 && sent.far < kHurtsNear;
         }
 
         refresh_values();
@@ -1061,6 +1069,18 @@ std::uint32_t block_of(const Reserve::Piece& self, std::uint32_t pointer, std::u
     return at >= data && at + bytes <= data + self.bytes ? at : 0u;
 }
 
+// As the game's moby_set_state.
+void start_state(std::uint32_t moby, int next, int behavior) {
+    write<std::uint8_t>(moby + kMobyStateBefore, read<std::uint8_t>(moby + kMobyState));
+    write<std::uint8_t>(moby + kMobyState, static_cast<std::uint8_t>(next));
+    write<std::uint8_t>(moby + kMobyBehavior, static_cast<std::uint8_t>(behavior));
+    write<std::uint16_t>(moby + kMobyStateTime, 0);
+    write<std::uint8_t>(
+        moby + kMobyStateBits,
+        static_cast<std::uint8_t>(read<std::uint8_t>(moby + kMobyStateBits) & ~kStateStarted)
+    );
+}
+
 // Takes what ties it to its ground out of its data, and ends its waiting. After it is moved and shown.
 void free_it(const Reserve& reserve, const Place& to) {
     const Freed& how = *reserve.freed;
@@ -1117,15 +1137,7 @@ void free_it(const Reserve& reserve, const Place& to) {
         return;
     }
 
-    // As the game's moby_set_state.
-    write<std::uint8_t>(moby + kMobyStateBefore, read<std::uint8_t>(moby + kMobyState));
-    write<std::uint8_t>(moby + kMobyState, static_cast<std::uint8_t>(up.state));
-    write<std::uint8_t>(moby + kMobyBehavior, static_cast<std::uint8_t>(up.behavior));
-    write<std::uint16_t>(moby + kMobyStateTime, 0);
-    write<std::uint8_t>(
-        moby + kMobyStateBits,
-        static_cast<std::uint8_t>(read<std::uint8_t>(moby + kMobyStateBits) & ~kStateStarted)
-    );
+    start_state(moby, up.state, up.behavior);
     // One that waited was not to be seen or touched.
     write<std::uint16_t>(
         moby + kMobyFlags,
@@ -2192,13 +2204,22 @@ void drop_for(std::uint32_t enemy) {
 
     if (const State::OneSpecial* one = special_at(enemy)) {
         special = one->kind;
-        char text[160];
+        float fell = 0.0f;  // One thrown off an edge dies of the fall, whatever health it has left.
+
+        for (const Sent& sent : state().sent) {
+            if (sent.moby == enemy) {
+                fell = std::max(0.0f, sent.from.z - place_of(enemy).z);
+            }
+        }
+
+        char text[200];
         std::snprintf(
             text, sizeof text,
-            "special down: %s, health %.0f, after %d hits in %.1f s (%.0f damage made %.0f, %.0f unseen)",
+            "special down: %s, health %.0f, after %d hits in %.1f s (%.0f damage made %.0f, %.0f unseen), "
+            "%.0f lower than it came",
             kSpecialKinds[special].name, one->full, one->hits,
             static_cast<double>(one->ticks) / state().disc->ticks_per_second, one->dealt,
-            one->let_through, one->unseen
+            one->let_through, one->unseen, fell
         );
         state().mod->info(text);
 
@@ -2446,7 +2467,8 @@ bool send_one(const Place& hero) {
         state().sent.push_back({self.moby, self.oclass, spot, ticks(kReportSeconds),
                                 flat_distance(spot, hero), false,
                                 read<std::uint8_t>(self.moby + kMobyState), false, near, false, false, 0,
-                                reserve.freed != nullptr ? reserve.freed->lead : 0u});
+                                reserve.freed != nullptr ? reserve.freed->lead : 0u,
+                                reserve.freed != nullptr, spot, flat_distance(spot, hero)});
         watch(self.moby);
         state().spot_turn = std::fmod(state().spot_turn + 0.27f, 1.0f);
 
@@ -2768,29 +2790,71 @@ void lead_sent(const Place& hero) {
     }
 }
 
+// Every tick: those let go of their ground that see nobody without it are kept at Ratchet (hunt).
+void hunt_sent(const Place& hero) {
+    if (state().dead || hero_health() <= 0) {
+        return;
+    }
+
+    for (const Sent& sent : state().sent) {
+        if (!sent.freed || sent.died || !still_there(sent.moby, sent.oclass)) {
+            continue;
+        }
+
+        const auto data = read<std::uint32_t>(sent.moby + kMobyPvars);
+        const std::uint32_t bytes = freed(sent.oclass)->bytes;
+        const std::uint32_t block = health_block(sent.moby, bytes);
+
+        if (block == 0 || !(read<float>(block + kBlockHealth) > 0.0f)) {
+            continue;
+        }
+
+        const Place now = place_of(sent.moby);
+        const Hunt next = hunt(sent.oclass, read<std::uint8_t>(sent.moby + kMobyState),
+                               read<std::uint8_t>(sent.moby + kMobyBehavior), flat_distance(now, hero),
+                               now.z - hero.z);
+
+        if (next.state >= 0) {
+            start_state(sent.moby, next.state, next.behavior);
+        } else if (next.behavior >= 0) {
+            write<std::uint8_t>(sent.moby + kMobyBehavior, static_cast<std::uint8_t>(next.behavior));
+        }
+
+        if (next.timer != 0 && next.word) {
+            write<std::int32_t>(data + next.timer, next.frames);
+        } else if (next.timer != 0) {
+            write<std::int16_t>(data + next.timer, static_cast<std::int16_t>(next.frames));
+        }
+    }
+}
+
 void report_sent(const Place& hero) {
     for (Sent& sent : state().sent) {
         if (sent.ticks <= 0) {
             continue;
         }
 
-        sent.stirred |= read<std::uint8_t>(sent.moby + kMobyState) != sent.state;
+        const bool there = still_there(sent.moby, sent.oclass);
+
+        if (there) {
+            sent.stirred |= read<std::uint8_t>(sent.moby + kMobyState) != sent.state;
+            sent.last = place_of(sent.moby);
+            sent.far = flat_distance(sent.last, hero);
+        }
 
         if (--sent.ticks > 0) {
             continue;
         }
 
         Report report;
-        report.there = still_there(sent.moby, sent.oclass);
+        report.there = there;
+        report.hurt = sent.hurt;
         report.hit = sent.hit;
         report.stirred = sent.stirred;
         report.before = sent.before;
-
-        if (report.there) {
-            const Place now = place_of(sent.moby);
-            report.went = flat_distance(now, sent.from);
-            report.now = flat_distance(now, hero);
-        }
+        report.went = flat_distance(sent.last, sent.from);
+        report.now = sent.far;
+        const float fell = std::max(0.0f, sent.from.z - sent.last.z);
 
         const Outcome outcome = judge(report);
 
@@ -2816,13 +2880,13 @@ void report_sent(const Place& hero) {
             continue;
         }
 
-        char text[240];
+        char text[300];
         std::snprintf(
             text, sizeof text,
-            "wave: class %d %s within 10 s (%s, went %.0f, %.0f from you); so far %d fought, %d came at "
-            "you, %d did something else, %d stood, %d vanished%s",
-            sent.oclass, outcome_name(outcome), report.there ? "there" : "gone", report.went, report.now,
-            tally->count(Outcome::Fought), tally->count(Outcome::Closed), tally->count(Outcome::Other),
+            "wave: class %d %s within 10 s (%s, went %.0f, %.0f down, %.0f from you); so far %d fought, %d came "
+            "at you, %d shot first, %d did something else, %d stood, %d vanished%s",
+            sent.oclass, outcome_name(outcome), report.there ? "there" : "gone", report.went, fell, report.now,
+            tally->count(Outcome::Fought), tally->count(Outcome::Closed), tally->count(Outcome::Shot), tally->count(Outcome::Other),
             tally->count(Outcome::Stood), tally->count(Outcome::Vanished),
             tally->given_up() ? ": not sent any more" : ""
         );
@@ -2923,6 +2987,7 @@ void update_waves() {
 
     const Place hero = place_of(moby);
     update_charges(hero);
+    hunt_sent(hero);
     report_sent(hero);
 
     if (look_around(hero)) {
@@ -3440,4 +3505,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.13.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.13.1", dds::load)

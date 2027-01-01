@@ -808,7 +808,7 @@ int main(int argc, char** argv) {
         play(4);
         for (int s : out()) hit(moby_address(s), kShot);
         play(11);
-        CHECK(told("fought within 10 s") >= 2);
+        CHECK(told("was shot first within 10 s") >= 2);
         // Asked for from far off: they come all the same, kept to their ground or not. Two that come at
         // him are proof that their kind roams.
         g_tie = 0x214;
@@ -857,6 +857,43 @@ int main(int argc, char** argv) {
             // Its ball went along: as far from where it was as the level's first enemy at 20.
             CHECK(std::fabs(get<float>(m + kMobySphere) / 1024 - 20 - (get<float>(m + kMobyPosition) - 20 - (s - 100) % 8)) < 0.1);
         }
+        // A Chickenbot has nobody in sight without its area: calm or looking about, it is put back on him,
+        // and does not lose him; not while it is hit, far off, over him or without health.
+        g_kind = 2638;
+        g_level = 2;
+        start(0);
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        for (int s : g_copy_slots) if (s < 500) {
+            const auto m = moby_address(s), d = copy_data(s);
+            put<std::uint32_t>(d, d + 0x20);
+            put<float>(d + 0x20 + kBlockHealth, 5.0f);
+            put<std::uint8_t>(m + kMobyState, 1);
+        }
+        play(4);
+        CHECK(out().size() == 3);
+        for (int s : out()) {
+            const auto m = moby_address(s), d = copy_data(s);
+            const auto doing = [&](int st, int be, float health, float x, float z) {
+                put<std::uint16_t>(m + kMobyFlags, get<std::uint16_t>(m + kMobyFlags) | kFlagHasBlocks);
+                put<std::uint8_t>(m + kMobyState, (std::uint8_t)st);
+                put<std::uint8_t>(m + kMobyBehavior, (std::uint8_t)be);
+                put<std::uint8_t>(m + kMobyStateBits, 0xFF);
+                put<std::int16_t>(d + 0x33A, 0);
+                put<float>(d + 0x20 + kBlockHealth, health);
+                put<float>(m + kMobyPosition, x);
+                put<float>(m + kMobyPosition + 8, z);
+                frame();
+                return get<std::uint8_t>(m + kMobyState) * 1000 + get<std::uint8_t>(m + kMobyBehavior) * 100 + get<std::int16_t>(d + 0x33A);
+            };
+            const float x = get<float>(kHeroAt + kMobyPosition) + 5.0f;
+            CHECK(doing(3, 1, 5, x, 0) == 9260 && (get<std::uint8_t>(m + kMobyStateBits) & kStateStarted) == 0);
+            CHECK(doing(1, 0, 5, x, 0) == 9260 && doing(10, 2, 5, x, 0) == 10260 && (get<std::uint8_t>(m + kMobyStateBits) & kStateStarted) != 0);
+            CHECK(doing(11, 3, 5, x, 0) == 11300 && doing(1, 0, 0, x, 0) == 1000);
+            CHECK(doing(1, 0, 5, x + 60, 0) == 1000 && doing(1, 0, 5, x, 20) == 1000);
+        }
+        g_kind = 2466;
+        g_level = 1;
         g_tie = 0;
         put<float>(kHeroAt + kMobyPosition, 0.0f);
         // What keeps one that is asked for from coming is said: on screen too.
@@ -901,6 +938,14 @@ int main(int argc, char** argv) {
         put<std::int32_t>(disc.hero + kHeroHealth, 20);
         play(200);
         CHECK(out().empty());
+        // One came at him, so that its kind is not given up for those that only stand here.
+        start(0);
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        play(4);
+        for (int s : out()) put<float>(moby_address(s) + kMobyPosition, 2.0f);
+        play(11);
+        CHECK(told("class 2466 came at you") >= 1);
         // Special enemies, asked for in turn: a third of the damage, bigger, more bolts, harder hits.
         for (int kind = 0; kind < kSpecials; ++kind) {
             const SpecialKind& special = kSpecialKinds[kind];
