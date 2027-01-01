@@ -6,6 +6,7 @@
 
 #include "director.h"
 #include "engaged.h"
+#include "ground.h"
 #include "pacer.h"
 #include "reinforcements.h"
 #include "relief.h"
@@ -336,6 +337,23 @@ int main() {
         p.nobody();
         CHECK(p.phase() == P::Phase::Rest);
     }
+    // Lines and triangles.
+    {
+        struct Face { float corners[3][3]; float normal[3]; };
+        const Face faces[] = {{{{0, 0, 2}, {4, 0, 2}, {0, 4, 2}}, {0, 0, 1}}, {{{4, 4, 2}, {0, 4, 2}, {4, 0, 2}}, {0, 0, 1}},
+                              {{{0, 0, 0}, {0, 4, 0}, {4, 0, 0}}, {0, 0, -1}}, {{{9, 9, 9}, {9, 9, 9}, {9, 9, 9}}, {0, 0, 0}}};
+        float at = 0;
+        const auto down = [&] (float x, float y, float top, float end) {
+            const float a[3] = {x, y, top}, b[3] = {x, y, end};
+            return first_on_line(faces, 4, a, b, at);
+        };
+        CHECK(down(1, 1, 4, 0) == &faces[0] && near(at, 0.5) && down(1, 1, 1, -1) == &faces[2]);  // The nearest, either side.
+        CHECK(down(2, 2, 4, 0) != nullptr && down(0, 0, 4, 1) != nullptr);  // On an edge, and a corner.
+        CHECK(down(3, 3, 1, -1) == nullptr && down(5, 1, 4, 0) == nullptr && down(1, 1, 4, 3) == nullptr);
+        const float a[3] = {1, 1, 2}, b[3] = {3, 1, 2}, c[3] = {1, -3, 4}, d[3] = {1, 3, 1};
+        CHECK(first_on_line(faces, 4, a, b, at) == nullptr);  // Along one.
+        CHECK(first_on_line(faces, 4, c, d, at) == &faces[0] && std::fabs(at - 2.0 / 3) < 1e-5);
+    }
     // Who is in a fight.
     {
         Foe foe;
@@ -364,12 +382,15 @@ int main() {
         CHECK(!may_be_sent(3306, false) && !may_be_sent(3306, true));  // Part of its place.
         CHECK(!may_be_sent(1234, false) && may_be_sent(1234, true));
         std::uint32_t tied = 0;
+        const auto kept = [] (int oclass, int path, auto number) { return kept_by(oclass, path, number) != kFree; };
         const auto number = [&] (std::uint32_t at) { return at == tied ? 0 : -1; };  // 0 is a path too.
-        CHECK(!keeps_to_ground(2466, -1, number) && keeps_to_ground(2466, 5, number));
-        CHECK(keeps_to_ground(2859, -1, number) && !keeps_to_ground(1234, -1, number));
-        for (std::uint32_t at : {0x398u, 0x308u, 0x30Cu, 0x364u}) { tied = at; CHECK(keeps_to_ground(2466, -1, number)); }
+        CHECK(!kept(2466, -1, number) && kept(2466, 5, number));
+        CHECK(kept(2859, -1, number) && !kept(1234, -1, number));
+        for (std::uint32_t at : {0x398u, 0x308u, 0x30Cu, 0x364u}) { tied = at; CHECK(kept(2466, -1, number)); }
         tied = 0x250;
-        CHECK(!keeps_to_ground(2466, -1, number) && keeps_to_ground(2460, -1, number));
+        CHECK(!kept(2466, -1, number) && kept(2460, -1, number));
+
+        CHECK(kept_by(2460, -1, number) == 0x250 && kept_by(2460, 3, number) == kByPath && kept_by(2859, 3, number) == kByKind);
 
         // {there, hit, stirred, went, before, now}
         CHECK(judge({true, true, false, 0, 12, 12}) == Outcome::Fought && judge({false, true, true, 0, 12, 0}) == Outcome::Fought);
@@ -381,6 +402,7 @@ int main() {
         CHECK(!t.given_up(5));
         t.add(5, Outcome::Stood); t.add(5, Outcome::Vanished); t.add(5, Outcome::Other); t.add(5, Outcome::Stood);
         CHECK(!t.given_up(5));
+        CHECK(!t.roams(5) && t.add(7, Outcome::Closed) && !t.roams(7) && t.add(7, Outcome::Closed) && t.roams(7));
         CHECK(t.add(5, Outcome::Stood)->given_up() && t.given_up(5) && !t.given_up(6));
         for (int i = 0; i < 9; ++i) t.add(6, Outcome::Stood);
         t.add(6, Outcome::Fought);  // One that can is not given up.

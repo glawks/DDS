@@ -2,6 +2,19 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.10.1
+
+From the first log of the real game (0.10.0, Maktar and Oozla), where no wave came. Tested against a pretend
+game only, whose collision now answers as OpenRAC's does for this game.
+
+- Fixed: no wave, special enemy or drop could ever come. They asked OpenRAC for the floor with a call that
+  only Ratchet & Clank 1 has. The mod now reads the collision's triangles and tests the lines itself.
+- Any safe ground will do. A spot used to need the very kind of ground that Ratchet stood on.
+- **Send a wave** and **Send a special enemy** take enemies from anywhere in the level when nobody near can
+  come, and say on screen why when nobody can at all.
+- Waves take free roamers from 80 units (was 35), and those that keep to their ground from 30 (was 20).
+- The log says what keeps each kind to its ground, why enemies can't be held, and why no spot was good.
+
 ## 0.10.0
 
 Tested against a pretend game and a simple model of players only.

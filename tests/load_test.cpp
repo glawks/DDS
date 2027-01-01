@@ -172,7 +172,7 @@ void arm() {
     put<std::uint32_t>(moby_address(kLight) + kMobyParent, moby_address(kParts + 2));
     for (int i : {4, 6}) put<std::uint32_t>(0x680000u + i * 0x100u + 0x74u, moby_address(kBanner));
 }
-// A world for the waves: a flat floor of kind 1, of kind 9 past x = g_shore, and a wall at y = g_wall.
+// A world for the waves: a flat floor and water farther than g_shore from the middle, and a wall at y = g_wall.
 bool g_world;
 float g_shore = 1e9f, g_wall = 1e9f;
 int g_lines, g_settled;
@@ -185,17 +185,39 @@ std::uint32_t part_data(int slot) { return 0x690000u + (std::uint32_t)slot * 0x8
 std::uint32_t g_tie = 0;  // Where every enemy's data names an area of the level, 0 for none.
 int g_shared = -1;  // A copy whose gun another moby uses too.
 std::vector<int> g_copy_slots;
-int host_line(const float a[3], const float b[3], std::uint32_t, std::int32_t, openrac_line_hit* out) {
+// As OpenRAC's: every triangle whose bounds meet the box; a few of a moby's among them. The game has no
+// collision_line, and neither has this.
+int g_most_faces;
+int host_triangles(const float lo[3], const float hi[3], openrac_collision_triangle* out, int max) {
     ++g_lines;
-    if (a[2] > 0 && b[2] <= 0) {
-        out->hit = 1;
-        out->point[0] = a[0]; out->point[1] = a[1]; out->point[2] = 0;
-        out->normal[2] = 1;
-        out->surface = a[0] > g_shore ? 9 : 1;
-    } else if ((a[1] < g_wall) != (b[1] < g_wall)) {
-        out->hit = 1;
+    int count = 0;
+    const auto add = [&] (float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz, int type, int moby) {
+        const float c[3][3] = {{ax, ay, az}, {bx, by, bz}, {cx, cy, cz}};
+        for (int k = 0; k < 3; ++k) if (std::max({c[0][k], c[1][k], c[2][k]}) < lo[k] || std::min({c[0][k], c[1][k], c[2][k]}) > hi[k]) return;
+        if (count < max) {
+            auto& t = out[count];
+            std::memcpy(t.corners, c, sizeof c);
+            t.normal[0] = t.normal[1] = t.normal[2] = 0;
+            t.normal[az == bz && bz == cz ? 2 : 1] = -1;  // Wound the other way round.
+            t.type = (std::uint32_t)type;
+            t.moby = moby;
+        }
+        ++count;
+    };
+    for (int x = (int)std::floor(lo[0] / 4) * 4; x <= hi[0]; x += 4) {
+        for (int y = (int)std::floor(lo[1] / 4) * 4; y <= hi[1]; y += 4) {
+            const float l = (float)x, r = l + 4, n = (float)y, f = n + 4;
+            const int type = std::max(std::fabs(l + 2), std::fabs(n + 2)) > g_shore && l < 16 ? 0x20 : 0x25;  // Water, or safe ground, with another bit set.
+            add(l, n, 0, r, n, 0, l, f, 0, type, -1);
+            add(r, f, 0, l, f, 0, r, n, 0, type, -1);
+            add(l, n, 1, r, n, 1, l, f, 1, 5, 3);  // A crate's top.
+        }
+        const float l = (float)x, r = l + 4;
+        add(l, g_wall, -9, r, g_wall, -9, l, g_wall, 9, 5, -1);
+        add(r, g_wall, 9, l, g_wall, 9, r, g_wall, -9, 5, -1);
     }
-    return OPENRAC_HOOK_OK;
+    g_most_faces = std::max(g_most_faces, count);
+    return count;
 }
 int host_camera(float out[3]) { out[0] = -6; out[1] = 0; out[2] = 3; return OPENRAC_HOOK_OK; }
 void game_settle(std::uint32_t) { ++g_settled; }
@@ -411,7 +433,7 @@ int main(int argc, char** argv) {
     api.moby_kill = host_kill;
     api.moby_pool_status = host_pool;
     api.moby_pool_raise = host_raise;
-    api.collision_line = host_line;
+    api.collision_triangles = host_triangles;
     api.camera_position = host_camera;
     api.function = host_function;
     api.moby_spawn = host_spawn;
@@ -673,7 +695,7 @@ int main(int argc, char** argv) {
         // A wave waits while he is over a gap, and comes once he is back.
         start(0);
         play(65);
-        put<float>(kHeroAt + kMobyPosition + 8, -3.0f);
+        put<float>(kHeroAt + kMobyPosition + 8, -3.5f);
         play(55);
         CHECK(out().empty());
         put<float>(kHeroAt + kMobyPosition + 8, 0.0f);
@@ -712,15 +734,15 @@ int main(int argc, char** argv) {
         // at all while he is out of its reach; the log says so once.
         g_tie = 0x30C;
         start(0);
-        put<float>(kHeroAt + kMobyPosition, -5.0f);
+        put<float>(kHeroAt + kMobyPosition, -15.0f);
         g_log.clear();
         play(120);
-        CHECK(out().empty() && told("16 of them keep to their ground; the nearest belongs 25 away") == 1);
+        CHECK(out().empty() && told("16 of them keep to their ground; the nearest belongs 35 away") == 1);
         put<float>(kHeroAt + kMobyPosition, 10.0f);
         play(5);
         const int came = (int)out().size();
         CHECK(a_wave(out().size()) && told("(keeps to its ground)") == came);
-        for (int s : out()) CHECK(std::hypot(get<float>(moby_address(s) + kMobyPosition) - 20 - (s - 100) % 8, get<float>(moby_address(s) + kMobyPosition + 4)) < 20.1f);
+        for (int s : out()) CHECK(std::hypot(get<float>(moby_address(s) + kMobyPosition) - 20 - (s - 100) % 8, get<float>(moby_address(s) + kMobyPosition + 4)) < 30.1f);
         g_tie = 0;
         // Four that came and stood there: that kind is not sent again, even after a load.
         g_log.clear();
@@ -743,6 +765,39 @@ int main(int argc, char** argv) {
         for (int s : out()) hit(moby_address(s), kShot);
         play(11);
         CHECK(told("fought within 10 s") >= 2);
+        // Asked for from far off: they come all the same, kept to their ground or not. Two that come at
+        // him are proof that their kind roams.
+        g_tie = 0x30C;
+        start(0);
+        CHECK(told("held: 16 of class 2466, kept to their ground by the number at 0x30C") >= 1);
+        put<float>(kHeroAt + kMobyPosition, -100.0f);
+        g_log.clear();
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        play(4);
+        CHECK(out().size() == 3 && told("0 of them in reach, the nearest belongs 120 away") == 1 && told("pace: wave after") == 1);
+        for (int s : out()) { const auto at = moby_address(s) + kMobyPosition; put<float>(at, -102.0f); put<float>(at + 4, 0.0f); }
+        play(9);
+        CHECK(told("from far off came at you") == 3);
+        put<float>(kHeroAt + kMobyPosition, -45.0f);  // Too far for one that keeps to its ground.
+        play(150);
+        CHECK(told("pace: wave after") == 2);
+        g_tie = 0;
+        put<float>(kHeroAt + kMobyPosition, 0.0f);
+        // What keeps one that is asked for from coming is said: on screen too.
+        start(0);
+        for (int s : g_copy_slots) put<std::uint8_t>(moby_address(s) + kMobyState, 0xFE);
+        play(1);
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        CHECK(g_notice.find("This level has no enemies") == 0);
+        start(0);
+        put<std::uint16_t>(kHeroAt + kMobyClass, kClankHeroClass);
+        g_asked = 1;
+        g_tick(g_tick_user, 0);
+        frame();
+        CHECK(g_notice.find("The wave waits: none come while you play as Clank") == 0);
+        put<std::uint16_t>(kHeroAt + kMobyClass, 0);
         // Asked for in the menu: at once. Water all round and a wall leave only what is open.
         g_wall = 4.0f;
         start(10000);
@@ -753,14 +808,15 @@ int main(int argc, char** argv) {
         for (int s : out()) CHECK(get<float>(moby_address(s) + kMobyPosition) > 15 || get<float>(moby_address(s) + kMobyPosition + 4) < 4);
         g_wall = 1e9f;
         // Nowhere to come from: no one does, and no tick looks at many lines.
-        g_shore = -8.0f;
+        g_shore = 4.0f;
         start(0);
         g_wall = 1.0f;
         g_asked = 1;
         g_tick(g_tick_user, 0);
         int most = 0;
+        g_log.clear();
         for (int i = 0; i < 300; ++i) { g_lines = 0; frame(); most = std::max(most, g_lines); }
-        CHECK(most <= 40);
+        CHECK(most <= 2 && told("wave: no open spot near you") == 1 && told("No room for a wave here") == 1);
         g_shore = g_wall = 1e9f;
         // None while the game eases off, none when he is nearly dead, none when switched off.
         start(-10000);

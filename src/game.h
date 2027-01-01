@@ -91,6 +91,17 @@ inline constexpr int kWalloper = 53;        // A melee weapon: its hits come fro
 // The ship levels: their fights have rules of their own, left alone.
 inline constexpr int kSpaceLevels[] = {5, 10, 15, 25};
 
+// A face's collision byte: the low five bits are its kind of ground (rac2-decomp: ground_type.h).
+inline int ground(int surface) {
+    return surface < 0 ? -1 : surface & 0x1F;
+}
+
+// Not water, burning, quicksand, deadly or ice water.
+inline bool safe_ground(int surface) {
+    const int kind = ground(surface);
+    return kind >= 0 && kind != 0 && kind != 1 && kind != 3 && kind != 11 && kind != 13;
+}
+
 // The mobys through which each gun hits: a hit from one is a gun's, whatever is in hand now.
 inline constexpr std::uint16_t kGunSources[] = {
     1490, 3077,        // Lancer, Heavy Lancer

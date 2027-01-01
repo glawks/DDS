@@ -76,25 +76,40 @@ inline bool may_be_sent(int oclass, bool all) {
     return kin == nullptr || kin->fit == Fit::Unread ? all : kin->fit != Fit::Rooted;
 }
 
-// Whether one of them keeps to its own ground. `number(offset)`: the s32 there in its data, any
-// number but -1 when it can't be read. `path`: the path its movement stays in, -1 for none.
+// What keeps one of them to its own ground: where in its data the first number that does is, or kFree,
+// kByPath or kByKind. `number(offset)`: the s32 there in its data, any number but -1 when it can't be
+// read. `path`: the path its movement stays in, -1 for none.
+inline constexpr int kFree = -1;
+inline constexpr int kByPath = -2;
+inline constexpr int kByKind = -3;
+
 template <class Number>
-bool keeps_to_ground(int oclass, int path, Number number) {
+int kept_by(int oclass, int path, Number number) {
     const Kin* kin = kin_of(oclass);
 
-    if (path != -1 || (kin != nullptr && kin->fit == Fit::Bound)) {
-        return true;
+    if (kin != nullptr && kin->fit == Fit::Bound) {
+        return kByKind;
     }
 
-    return kin != nullptr && std::any_of(kin->ties.begin(), kin->ties.end(), [&](std::uint32_t at) {
-        return at != 0 && number(at) != -1;
-    });
+    if (path != -1) {
+        return kByPath;
+    }
+
+    for (const std::uint32_t at : kin != nullptr ? kin->ties : std::array<std::uint32_t, kTies>{}) {
+        if (at != 0 && number(at) != -1) {
+            return static_cast<int>(at);
+        }
+    }
+
+    return kFree;
 }
 
 // How far Ratchet may be from where the level put an enemy for it to be sent to him; one that keeps
 // to its ground also comes no farther than that from it.
-inline constexpr float kRoamsNear = 35.0f;
-inline constexpr float kBoundNear = 20.0f;
+inline constexpr float kRoamsNear = 80.0f;
+inline constexpr float kBoundNear = 30.0f;
+inline constexpr float kRoamsLevel = 15.0f;  // The same, up or down.
+inline constexpr float kBoundLevel = 8.0f;
 
 // ---- How they did ----
 
@@ -166,6 +181,13 @@ public:
         }
 
         return nullptr;
+    }
+
+    // Whether enough of a kind sent far from their ground came at him: it roams, whatever its data has.
+    bool roams(int oclass) const {
+        return std::any_of(m_tallies.begin(), m_tallies.end(), [&](const Tally& tally) {
+            return tally.oclass == oclass && tally.count(Outcome::Closed) >= 2;
+        });
     }
 
     bool given_up(int oclass) const {

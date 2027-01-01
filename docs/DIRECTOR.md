@@ -1,7 +1,7 @@
 # How the director works
 
 A guide for someone (or some model) reviewing this mod with no other background. It describes
-0.10.0. Where this text and the code differ, the code is right.
+0.10.1. Where this text and the code differ, the code is right.
 
 ## The short version
 
@@ -37,6 +37,7 @@ Everything else reads one or both of them.
 | `src/director.h/.cpp` | The level, and the multipliers it gives | No |
 | `src/pacer.h/.cpp` | Build-up, wave, rest | No |
 | `src/engaged.h` | Which enemies are in a fight with the player | No |
+| `src/ground.h` | Lines against collision triangles | No |
 | `src/reinforcements.h` | Which enemies can be sent, how far, and how they did | No |
 | `src/relief.h` | Drop rates, and the special enemies' numbers | No |
 | `src/ranks.h` | The rank names shown to the player | No |
@@ -147,6 +148,13 @@ No OpenRAC call known to us makes a live enemy in the middle of a level. The way
    about the same height, moves them to a spot 9 to 18 units away, rewrites the home positions kept in their
    data, and lets them go. An enemy that has lost a part by then is taken away instead.
 
+Collision is read as triangles (`collision_triangles`) and the lines are tested in `src/ground.h`: OpenRAC's
+`collision_line` answers nothing for this game, which is why no wave or drop could come before 0.10.1.
+Ground that drowns, burns or kills is refused unless the player or the enemy's own place is on it.
+
+A wave asked for in the menu may take any held enemy, the nearest first. How those from far off do is
+counted apart: once two of a kind that should keep to its ground came at the player, it is taken to roam.
+
 A spot needs a floor and a clear path to the player. The first half of the tries for each enemy must be
 outside the camera's view; after that any valid spot will do. The search is spread over ticks, and waits
 while the player is off the ground.
@@ -162,8 +170,8 @@ each kind that is copied, where those numbers are. As a copy is held, they are r
 
 | | Sent when the player is | May come |
 |---|---|---|
-| Free: none of its numbers names a path or area | within 35 units of its original | anywhere valid |
-| Keeps to its ground: at least one does, or its code needs one | within 20 units | within 20 units of its original |
+| Free: none of its numbers names a path or area | within 80 units of its original, and 15 up or down | anywhere valid |
+| Keeps to its ground: at least one does, or its code needs one | within 30 units, and 8 up or down | within 30 units of its original |
 | Part of its place, or its code not understood | never (the second kind with All possible) | |
 
 Distance stands in for the real areas, which have no OpenRAC call and lie elsewhere on each disc.

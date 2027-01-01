@@ -4,9 +4,9 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.10.0 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
-working in the real game. The waves, special enemies, drops and arena rounds are new, and tested against a pretend game
-only.
+**0.10.1 is a test version.** Extra enemies, leaving enemies out, ranks and holding a difficulty are seen
+working in the real game. The waves, special enemies, drops and arena rounds are tested against a pretend game only:
+before 0.10.1 no wave, special enemy or drop could come in the real one.
 
 [How the director works](docs/DIRECTOR.md) explains the whole system, its numbers and its weak points, for
 anyone reviewing or changing it.
@@ -76,17 +76,17 @@ after an easy wave, up to a minute after a bad one.
 A wave also waits while you are nearly dead, and none comes in an arena
 challenge, on ship levels or while you play as Clank. The enemies are copies made as the level loads,
 held out of the game until they are needed: up to two of each enemy and 48 in a level, and new ones
-at each load or respawn. Only those whose own ground is within 35 units of you come, 9 to 18 units
+at each load or respawn. Only those whose own ground is within 80 units of you come, 9 to 18 units
 from you, over open floor and behind the camera where there is room.
 
 Many enemies can only see and fight inside their own part of the level. Those come only while you are
-within 20 units of where the level put them, and stay within 20 units of it themselves. A few kinds
+within 30 units of where the level put them, and come no farther than that from it themselves. A few kinds
 whose code is not understood yet never come, unless **Which enemies** is All possible. This list, in
 `src/reinforcements.h`, is from reading the game's code and still has to be checked in play: a kind that
 turns up four times without ever joining the fight is not sent again until you start the game anew.
 
 **Waves** sets how often, or Off. **Send a wave** in the mod's tab of OpenRAC's menu brings one at
-once. The log tells where each enemy came and what it did in its first ten seconds, a count for
+once, from anywhere in the level if nobody near can come, and says on screen when none can. The log tells where each enemy came and what it did in its first ten seconds, a count for
 each kind, why a wave that is due does not come, and
 each change of pace. The pacing is at
 the top of `src/pacer.cpp`, the distances at the top of `src/mod.cpp`.
