@@ -14,6 +14,7 @@
 #include "charge.h"
 #include "pose.h"
 #include "ranks.h"
+#include "routes.h"
 #include "trails.h"
 
 #define CHECK(c) \
@@ -648,6 +649,44 @@ int main() {
         make({-4.5f, 0.5f, 0});
         CHECK(open(12.5f, 0.5f) && std::fabs(map.point(map.cell_at(12.5f, 0.5f)).z - 4) < 0.01f && !open(0.5f, 7.5f));
     }
+    // Led: for a wall in the way, until that is past, or as it came no nearer, until it is there; not for ever.
+    {
+        const double tick = 1 / 60.0;
+        Follow one;
+        for (int i = 0; i < 61; ++i) one.step(tick, 20);
+        CHECK(one.looks() && !one.stuck());
+        one.ask(true);
+        CHECK(one.wants() && !one.led() && !one.looks());
+        one.lead(30);
+        CHECK(one.led() && one.on(0.25, 30, false) && !one.on(0.25, 25, true) && !one.led() && !one.gave_up() && !one.looks());
+        for (int i = 0; i < 300; ++i) one.step(tick, 20);
+        CHECK(one.stuck() && one.looks());
+        one.ask(false);
+        one.lead(20);
+        one.step(tick, 15);
+        CHECK(one.on(0.25, 15, true));  // Still far off.
+        one.step(tick, 9);
+        CHECK(!one.on(0.25, 9, true));
+        Follow two;
+        two.ask(true);
+        two.lead(30);
+        int looks = 0;
+        for (float left = 30; two.on(0.25, left, false); ++looks) { two.step(0.25, 20); left = std::max(20.0f, left - 0.5f); CHECK(looks < 99); }
+        CHECK(two.gave_up() && looks >= 30);
+        two.step(tick, 20);
+        for (int i = 0; i < 400; ++i) two.step(tick, 20);
+        CHECK(!two.looks());  // Left alone for a while,
+        for (int i = 0; i < 90; ++i) two.step(tick, 20);
+        CHECK(two.looks());
+        two.ask(false);
+        for (int i = 0; i < 130; ++i) two.step(tick, 20);
+        CHECK(!two.wants() && two.gave_up());  // and no way was found.
+        Follow near;  // One that fights him is not stuck.
+        for (int i = 0; i < 600; ++i) { near.step(tick, 4); CHECK(!near.looks() && !near.stuck()); }
+        Follow nearing;
+        for (int i = 0; i < 600; ++i) { nearing.step(tick, 60 - i * 0.05f); CHECK(!nearing.stuck()); }
+        CHECK(steer(2466) != nullptr && steer(2859) == nullptr && may_lead(2466, 2, 3) && !may_lead(2466, 1, 4) && !may_lead(2466, 0, 0) && !may_lead(1, 2, 3));
+    }
     // His trail: a point every two units, one way through a place however often he goes there.
     {
         CHECK(on_foot(0) && on_foot(2) && on_foot(0x13) && !on_foot(7) && !on_foot(0x31) && !on_foot(0x40) && !on_foot(-1) && !on_foot(0x7B));
@@ -741,6 +780,32 @@ int main() {
         int ends = 0;
         for (int i = 0; i < trails.size(); ++i) for (int to : trails.point(i).links) if (to >= 0) { ++ends; CHECK(trails.linked(to, i) && trails.point(to).used != 0); }
         CHECK(ends == 2 * trails.links());
+    }
+    // Led by the map: corner by corner round a wall, and never through it.
+    {
+        struct Face { float corners[3][3]; float normal[3]; std::uint32_t type; };
+        std::vector<Face> faces{{{{-40, -40, 0}, {40, -40, 0}, {-40, 40, 0}}, {0, 0, 1}, 5}, {{{40, 40, 0}, {-40, 40, 0}, {40, -40, 0}}, {0, 0, 1}, 5}};
+        const int level = 4;
+        faces.push_back({{{-40, 5, -1}, {8, 5, -1}, {-40, 5, 9}}, {0, 1, 0}, 5});
+        faces.push_back({{{8, 5, 9}, {-40, 5, 9}, {8, 5, -1}}, {0, 1, 0}, 5});
+        FloorMap<Face> map;
+        map.begin({0.5f, 0.5f, 0}, faces.data(), level, level);
+        while (!map.step(kMapEachTick, [](int) { return true; })) {}
+        Walks walks;
+        walks.from(map, map.nearest({0.5f, 0.5f, 0}), kNoWay, [](int, float) { return true; });
+        float x = 0.5f, y = 12.5f;
+        int turns = 0, last = -1;
+        for (int i = 0; i < 400 && std::hypot(x, y) > 2; ++i) {
+            const int at = map.nearest({x, y, 0}), to = next_corner(map, walks, at, 16);
+            CHECK(at >= 0 && to != at);
+            turns += to != last;
+            last = to;
+            const MapPoint goal = map.point(to);
+            const float far = std::hypot(goal.x - x, goal.y - y), was = y;
+            x += 0.2f * (goal.x - x) / std::max(far, 0.2f), y += 0.2f * (goal.y - y) / std::max(far, 0.2f);
+            if ((was - 5) * (y - 5) <= 0) CHECK(x > 8);
+        }
+        CHECK(std::hypot(x, y) <= 2 && turns > 1);
     }
     // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.
     {

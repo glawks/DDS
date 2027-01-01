@@ -1340,7 +1340,7 @@ int main(int argc, char** argv) {
             for (std::size_t at = 0; (at = g_log.find("wave: enemy ", at)) != std::string::npos; ++at) {
                 const auto line = g_log.substr(at, g_log.find('\n', at) - at);
                 const float x = (float)std::atof(line.c_str() + line.find(" at ") + 4);
-                if (line.find(kBehind) != std::string::npos) CHECK(x <= -14 && x >= -28);
+                if (line.find(kBehind) != std::string::npos) CHECK(x <= -14 && x >= -35);
             }
             g_wall = g_wall_to = 1e9f;
             g_restart = was;
@@ -1348,6 +1348,59 @@ int main(int argc, char** argv) {
         g_navigation = true;
         g_hero_state = 0;
         put<float>(kHeroAt + kMobyPosition, 0.0f);
+        // Led round a wall: a Swamp Beast that runs straight to the place in its data, as the game's does. Running or walking home,
+        // by the map or from farther off by his trail; not with the navigation off, nor where there is no way.
+        for (int how = 0; how < 6; ++how) {
+            g_hero_state = 2;
+            g_navigation = how != 2;
+            g_specials_on = false;
+            g_shore = 1e9f;
+            start(0);
+            const auto was = std::exchange(g_restart, nullptr);
+            const auto him = [] (float x, float y) { put<float>(kHeroAt + kMobyPosition, x); put<float>(kHeroAt + kMobyPosition + 4, y); frame(); };
+            g_wall = -6, g_wall_to = how == 3 ? 1e9f : 4;
+            if (how == 4) { for (float y = -40; y < -5; y += 0.1f) him(8, y); for (float y = -5; y < 0; y += 0.1f) him(8, y); for (float x = 8; x > 0; x -= 0.1f) him(x, 0); }
+            him(0, 0);
+            g_asked = 1;
+            g_tick(g_tick_user, 0);
+            play(1);
+            const auto m = moby_address(out().at(0));
+            for (int s : out()) put<std::uint8_t>(moby_address(s) + kMobyState, moby_address(s) == m ? 2 : 0xFD);  // It alone.
+            put<std::uint8_t>(m + kMobyBehavior, 3);
+            { const auto d = get<std::uint32_t>(m + kMobyPvars); put<std::uint32_t>(d, d + 0x50); put<std::uint8_t>(d + 0x50 + 0x14, 4); put<float>(d + 0x50, 40.0f); }
+            const std::uint32_t data = get<std::uint32_t>(m + kMobyPvars), goal = data + (how == 1 ? 0x200 : 0x2E0);
+            put<std::uint8_t>(m + kMobyState, how == 1 ? 0 : 2);
+            put<float>(m + kMobyPosition, how == 4 ? 8.0f : 1.0f), put<float>(m + kMobyPosition + 4, how == 4 ? -36.0f : -12.0f), put<float>(m + kMobyPosition + 8, 0.0f);
+            g_log.clear();
+            g_most_faces = 0;
+            const auto x = [&] { return get<float>(m + kMobyPosition); };
+            const auto y = [&] { return get<float>(m + kMobyPosition + 4); };
+            double seconds = 0;
+            for (; seconds < 40 && std::hypot(x(), y()) > 3; seconds += 1.0 / disc.ticks_per_second) {
+                // The game's update: a step to the place in its data, not through the wall; then, as it chases, his place there.
+                const float gx = get<float>(goal), gy = get<float>(goal + 4), far = std::hypot(gx - x(), gy - y()), step = std::min(far, 6.0f / (float)disc.ticks_per_second);
+                const bool hit = how == 5 && seconds > 1 && seconds < 2;  // Thrown by a hit for a while.
+                put<std::uint8_t>(m + kMobyBehavior, hit ? 5 : 3);
+                if (far > 0.01f && !hit) {
+                    const float nx = x() + step * (gx - x()) / far, ny = y() + step * (gy - y()) / far;
+                    if (!((y() + 6) * (ny + 6) <= 0 && x() < g_wall_to)) put<float>(m + kMobyPosition, nx), put<float>(m + kMobyPosition + 4, ny);
+                }
+                if (how != 1) put<float>(goal, 0.0f), put<float>(goal + 4, 0.0f), put<float>(goal + 8, 0.0f);
+                frame();
+                if (hit) CHECK(near(get<float>(goal), 0) && near(get<float>(goal + 4), 0));
+            }
+            CHECK((std::hypot(x(), y()) <= 3) == (how != 2 && how != 3));
+            CHECK(how == 2 ? told("route: ") == 0 : told("led, by") >= (how != 3));
+            if (how == 3) CHECK(told("found no way") >= 1 && told("led, by") == 0);
+            if (how == 4) CHECK(told("led, by your trail") >= 1);
+            if (how == 0) CHECK(told("led, by the map") == 1 && told("let go") == 1 && seconds < 10);
+            put<float>(kHeroAt + kMobyPosition, 0.0f), put<float>(kHeroAt + kMobyPosition + 4, 0.0f);
+            g_wall = g_wall_to = 1e9f;
+            g_specials_on = true;
+            g_restart = was;
+        }
+        g_navigation = true;
+        g_hero_state = 0;
         // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both, and no hit that leaves it alive throws it.
         g_reach = "all";  // The Crawler is not one of the tested.
         CHECK(load(&api, handle) == 0);

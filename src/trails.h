@@ -399,6 +399,7 @@ private:
 inline constexpr float kBackNear = 15.0f;    // One that comes up behind him starts this far back along his trail,
 inline constexpr float kBackFar = 28.0f;     // to this far,
 inline constexpr float kBackOff = 12.0f;     // and as the crow flies no nearer than this.
+inline constexpr float kRoundFar = 35.0f;    // (one that finds its way round corners, to here)
 inline constexpr float kBackTurn = 1.9f;     // Behind: this far off the way the camera looks, or more.
 inline constexpr int kBackTier = 1;          // From this difficulty on: Harder.
 
@@ -409,11 +410,12 @@ inline bool behind(const MapPoint& from, float ahead, const MapPoint& at) {
 }
 
 // A point of his trail behind him for an enemy to come from, -1 for none. `walks` is from where he is, `chance`,
-// 0 to 1, picks which.
-inline int behind_him(const Trails& trails, const TrailWalks& walks, const MapPoint& him, float ahead, float chance) {
+// 0 to 1, picks which. `round`: one that finds its way round corners may come from any side, if he can't see it.
+inline int behind_him(const Trails& trails, const TrailWalks& walks, const MapPoint& him, float ahead, float chance,
+                      bool round = false) {
     const auto good = [&](int i) {
-        return trails.point(i).used != 0 && walks.to(i) >= kBackNear && walks.to(i) <= kBackFar
-               && Trails::flat(trails.point(i).at, him) >= kBackOff && behind(him, ahead, trails.point(i).at);
+        return trails.point(i).used != 0 && walks.to(i) >= kBackNear && walks.to(i) <= (round ? kRoundFar : kBackFar)
+               && Trails::flat(trails.point(i).at, him) >= kBackOff && (round || behind(him, ahead, trails.point(i).at));
     };
     int count = 0;
 

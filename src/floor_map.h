@@ -117,8 +117,11 @@ public:
     }
 
     // The open square nearest to a place, at most two off and on its storey: one may stand where there is
-    // no room in the middle. -1 for none.
-    int nearest(const MapPoint& at) const {
+    // no room in the middle. -1 for none. `may(point)`: whether that one is to be thought of.
+    int nearest(const MapPoint& at) const { return nearest(at, [](const MapPoint&) { return true; }); }
+
+    template <class May>
+    int nearest(const MapPoint& at, May may) const {
         int best = -1;
         float least = 2.9f * 2.9f;
 
@@ -133,7 +136,7 @@ public:
                 const MapPoint there = point(cell);
                 const float away = (there.x - at.x) * (there.x - at.x) + (there.y - at.y) * (there.y - at.y);
 
-                if (away < least && std::fabs(there.z - at.z) <= 2.0f * kMapStep) {
+                if (away < least && std::fabs(there.z - at.z) <= 2.0f * kMapStep && may(there)) {
                     least = away;
                     best = cell;
                 }
@@ -427,6 +430,21 @@ private:
     std::array<int, kMapCells> m_before{};
     std::vector<Step> m_heap;
 };
+
+// On the way from a square back to where `walks` is from: the farthest square that one can go straight to, no
+// more than `most` squares on.
+template <class Map>
+int next_corner(const Map& map, const Walks& walks, int cell, int most) {
+    int best = cell;
+
+    for (int next = walks.before(cell); next >= 0 && most > 0; next = walks.before(next), --most) {
+        if (map.straight(cell, next)) {
+            best = next;
+        }
+    }
+
+    return best;
+}
 
 inline constexpr int kCornersMost = 6;
 inline constexpr float kBeyond = 8.0f;      // A way on is looked for this far past the end of a flight,

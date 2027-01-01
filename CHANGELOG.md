@@ -2,6 +2,17 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.20.0
+
+Tested against a pretend game only. Where a Swamp Beast keeps the places it walks to is from the decompiled code.
+
+- **Swamp Beasts find their way round walls.** One of a wave that has a wall between you and it, or has come no nearer for two
+  seconds, walks to the next corner of the way instead, by the map round you (from 24 units) or along your trail. Its own code still
+  does the walking, and hits throw it as before. It is let go once nothing is in its way, and left alone for a
+  while if being led gets it nowhere. Only those that came in a wave, not the level's own.
+- On Harder and Very hard they may also start round a corner along your trail, 15 to 35 units of walking away.
+- New in the log: "route: class ... led / let go / given up / found no way", 40 lines a level at most.
+
 ## 0.19.0
 
 Tested against a pretend game only.

@@ -35,6 +35,7 @@
 #include "health_bar.h"
 #include "reinforcements.h"
 #include "relief.h"
+#include "routes.h"
 #include "trails.h"
 
 namespace dds {
@@ -77,6 +78,10 @@ constexpr int kRouteMost = 32;       // Points on a flight.
 constexpr float kMapUp = 12.0f;      // The map looks this far up and down.
 constexpr double kMapSeconds = 10.0;  // It is kept this long, as crates go and doors open, or until he is
 constexpr float kMapMoved = 4.0f;    // this far from its middle.
+constexpr double kLeadEach = 0.25;   // From one look at an enemy's way to the next.
+constexpr float kLeadFar = 60.0f;    // One farther than this from him is not led.
+constexpr int kCornerMost = 16;      // Squares on the map to the next corner at most.
+constexpr int kRoutesTold = 40;      // Lines on that in a level.
 constexpr int kBackTries = 4;        // Places looked at for one that comes up behind him,
 constexpr double kBackSeconds = 2.0; // the warning that one did,
 constexpr double kBackAgain = 6.0;   // and from one to the next at least.
@@ -174,6 +179,9 @@ struct Sent {
     float far = 0.0f;        // this far from him.
     bool hurt = false;       // It was next to him as he lost health.
     bool mended = false;     // Its pose was found broken, and said so.
+    Follow follow;           // Led round walls to him,
+    MapPoint corner;         // by way of this,
+    bool by_trail = false;   // on his trail, not the map.
 };
 
 // An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
@@ -288,6 +296,18 @@ struct State {
     bool trail_read = false;       // Its file was looked for.
     bool trail_warned = false;     // That it can't be kept is told.
     TrailWalks trail_walks;
+
+    // Enemies led to him.
+    int lead_turn = 0;             // Counts ticks: each is looked at in its own.
+    int route_wanted = 0;          // Ticks the map is still wanted for one.
+    Walks him_walks;               // From his square of the map,
+    int him_map = -1;              // this one,
+    int him_cell = -1;             // and this square.
+    TrailWalks him_trail;          // And from his point of the trail,
+    int him_point = -1;
+    int him_ticks = 0;             // for so many ticks more.
+    double lead_worst = 0.0;       // Milliseconds of the slowest tick of it.
+    int routes_told = 0;           // Lines in the log in this level.
     int trail_try = 0;             // Of kBackTries, for the enemy to come next.
     int back_ticks = 0;            // Left of the warning,
     int back_wait = 0;             // and until there may be another.
@@ -1670,16 +1690,16 @@ void tell_trail() {
     char text[300];
     std::snprintf(
         text, sizeof text, "nav: trail of %d points, %d links in level %d (%d breaks; on foot %.0f s, %.0f s of it not on the "
-        "level's floor; the slowest tick %.2f ms; most in other states: %s)",
+        "level's floor; the slowest tick %.2f ms, and %.2f to lead enemies; most in other states: %s)",
         s.trails.points(), s.trails.links(), s.trail_level, s.trail_breaks,
         s.on_trail / static_cast<double>(s.disc->ticks_per_second),
-        s.off_floor / static_cast<double>(s.disc->ticks_per_second), s.trail_worst, states.empty() ? "none" : states.c_str()
+        s.off_floor / static_cast<double>(s.disc->ticks_per_second), s.trail_worst, s.lead_worst, states.empty() ? "none" : states.c_str()
     );
     s.mod->info(text);
     s.off_foot = {};
     s.on_trail = s.off_floor = s.trail_breaks = 0;
     s.trail_told = s.trails.points();
-    s.trail_worst = 0.0;
+    s.trail_worst = s.lead_worst = 0.0;
     s.trail_ticks = ticks(kTrailSeconds);
 }
 
@@ -1805,6 +1825,8 @@ void set_enemy_count(int level) {
     state().map_wait = 0;
     state().map_told = 0.0;
     state().back_ticks = state().back_wait = 0;
+    state().route_wanted = state().routes_told = 0;
+    state().him_map = state().him_point = -1;
     begin_trail(level);
     state().bar = HealthBar{};
     state().barred = 0;
@@ -2730,7 +2752,7 @@ void bring(int which, const Place& spot, const Place& hero, bool near, const cha
                             flat_distance(spot, hero), false,
                             read<std::uint8_t>(self.moby + kMobyState), false, near, false, false, 0,
                             reserve.freed != nullptr ? reserve.freed->lead : 0u,
-                            reserve.freed != nullptr, spot, flat_distance(spot, hero)});
+                            reserve.freed != nullptr, spot, flat_distance(spot, hero), false, false, {}, {}});
     watch(self.moby);
     state().spot_turn = std::fmod(state().spot_turn + 0.27f, 1.0f);
 
@@ -2790,18 +2812,20 @@ bool bring_behind(int which, const Place& floor, const Place& hero, float ahead,
         return false;
     }
 
-    s.trail_walks.from(s.trails, start, kBackFar);
+    const Reserve& reserve = s.reserves[static_cast<std::size_t>(which)];
+    const bool finds = reserve.freed != nullptr && steer(reserve.pieces[0].oclass) != nullptr;
+    s.trail_walks.from(s.trails, start, finds ? kRoundFar : kBackFar);
     const int point = behind_him(s.trails, s.trail_walks, him, ahead,
-                                 std::fmod(s.spot_turn + 0.618034f * static_cast<float>(s.trail_try), 1.0f));
+                                 std::fmod(s.spot_turn + 0.618034f * static_cast<float>(s.trail_try), 1.0f), finds);
 
     if (point < 0) {
         s.trail_try = kBackTries;
         return false;
     }
 
-    // Straight at him, as its own code goes: with room there, over floor all the way, and by no wall.
+    // With room there, and over floor all the way with no wall in it: straight at him, as its own code goes, or along the
+    // trail for one that is led.
     const MapPoint at = s.trails.point(point).at;
-    const Reserve& reserve = s.reserves[static_cast<std::size_t>(which)];
     const Place spot{at.x, at.y, at.z};
     const bool near = in_reach(reserve, hero);
 
@@ -2814,7 +2838,7 @@ bool bring_behind(int which, const Place& floor, const Place& hero, float ahead,
 
     const float place[3] = {at.x, at.y, at.z};
     look_for_run({0.5f * (at.x + him.x), 0.5f * (at.y + him.y), 0.5f * (at.z + him.z)},
-                 0.5f * Trails::flat(at, him) + 3.0f, 0.5f * std::fabs(at.z - him.z) + kLevelWith + 3.0f);
+                 0.5f * (finds ? s.trail_walks.to(point) : Trails::flat(at, him)) + 3.0f, 0.5f * std::fabs(at.z - him.z) + kLevelWith + 3.0f);
 
     // The way along the trail is looked at as well: one kept from before may be shut by now.
     bool open = true;
@@ -2824,14 +2848,30 @@ bool bring_behind(int which, const Place& floor, const Place& hero, float ahead,
         open = check_way(i, next);
     }
 
-    if (!open || stretch(at, him) != Stretch::Clear
+    const bool back = behind(him, ahead, at);
+    const bool straight = stretch(at, him) == Stretch::Clear;
+    bool hidden = back;
+
+    if (!back) {
+        const float a[3] = {him.x, him.y, him.z + 2.0f * kEyeHeight};
+        const float b[3] = {at.x, at.y, at.z + 2.0f * kEyeHeight};
+        float along = 0.0f;
+        hidden = first_on_line(s.ground.data(), s.triangles, a, b, along) != nullptr;
+    }
+
+    if (!open || !hidden || (!straight && !finds)
         || !room_for(s.ground.data(), s.solids, s.triangles, place, kRoomWide, kRoomHigh, kFlat)) {
         return false;
     }
 
-    bring(which, {at.x, at.y, at.z + height}, hero, near, " (behind you, on your trail)");
+    bring(which, {at.x, at.y, at.z + height}, hero, near,
+          back ? " (behind you, on your trail)" : " (out of sight, on your trail)");
 
-    if (s.back_wait <= 0) {
+    if (!straight) {
+        s.sent.back().follow.ask(true);
+    }
+
+    if (back && s.back_wait <= 0) {
         s.back_ticks = ticks(kBackSeconds);
         s.back_wait = ticks(kBackAgain);
     }
@@ -3151,14 +3191,16 @@ bool plan_flight(State::OneSpecial& one, const Place& here, const Place& hero, f
     return true;
 }
 
-// Each tick while a Vendor is here: a few more squares of the map round Ratchet.
+// Each tick while a Vendor is here or an enemy is led: a few more squares of the map round Ratchet.
 void update_map(const Place& hero) {
     const auto& specials = state().specials;
 
-    if (!state().navigation || std::none_of(specials.begin(), specials.end(), [](const State::OneSpecial& one) {
+    state().route_wanted -= state().route_wanted > 0;
+
+    if (!state().navigation || (state().route_wanted == 0 && std::none_of(specials.begin(), specials.end(), [](const State::OneSpecial& one) {
             return one.kind == kCourier && charger(one.oclass) != nullptr
                    && (read<std::uint16_t>(one.moby + kMobyFlags) & kFlagOwnAxes) == 0;
-        })) {
+        }))) {
         state().map = -1;
         state().mapping = false;
         state().map_wait = 0;
@@ -3217,6 +3259,7 @@ void update_map(const Place& hero) {
     }
 
     state().map = making;
+    state().him_map = -1;
     state().mapping = false;
     state().map_wait = ticks(kMapSeconds);
 
@@ -3606,9 +3649,195 @@ void end_fallen() {
 // sight is kept at him. Twice a second, with look_around.
 void lead_sent(const Place& hero) {
     for (const Sent& sent : state().sent) {
-        if (sent.lead != 0 && still_there(sent.moby, sent.oclass)
+        if (sent.lead != 0 && !sent.follow.led() && still_there(sent.moby, sent.oclass)
             && std::fabs(read<float>(sent.moby + kMobyPosition + 8u) - hero.z) < kLevelWith) {
             put_place(read<std::uint32_t>(sent.moby + kMobyPvars) + sent.lead, hero);
+        }
+    }
+}
+
+// The way from `here` to him, by the map or else by his trail.
+struct Route {
+    MapPoint corner;
+    float left = 0.0f;
+    bool clear = false;  // Nothing stands between.
+    bool by_trail = false;
+};
+
+bool find_route(const Place& here, const Place& hero, Route& out) {
+    auto& s = state();
+
+    if (s.map >= 0) {
+        const auto& map = s.maps[static_cast<std::size_t>(s.map)];
+        const int his = map.nearest({hero.x, hero.y, hero.z});
+        // Not a square on the other side of the wall it stands at.
+        look_for_run(here, 4.0f);
+        const int own = map.nearest({here.x, here.y, here.z}, [&](const MapPoint& there) {
+            const float a[3] = {here.x, here.y, here.z + kEyeHeight}, b[3] = {there.x, there.y, there.z + kEyeHeight};
+            float along = 0.0f;
+            return first_on_line(s.ground.data(), s.solids, a, b, along) == nullptr;
+        });
+
+        if (his >= 0 && own >= 0) {
+            if (s.him_map != s.map || s.him_cell != his) {
+                s.him_map = s.map;
+                s.him_cell = his;
+                s.him_walks.from(map, his, kNoWay, [](int, float) { return true; });
+            }
+
+            if (s.him_walks.to(own) < kNoWay) {
+                out = {map.point(next_corner(map, s.him_walks, own, kCornerMost)), s.him_walks.to(own), map.straight(own, his), false};
+                return true;
+            }
+        }
+    }
+
+    const int his = s.trails.under({hero.x, hero.y, hero.z});
+    const int own = s.trails.nearest({here.x, here.y, here.z}, kTrailReach, kTrailLevel);
+
+    if (his < 0 || own < 0) {
+        return false;
+    }
+
+    if (s.him_point != his || s.him_ticks <= 0) {
+        s.him_point = his;
+        s.him_ticks = ticks(1.0);
+        s.him_trail.from(s.trails, his, kLeadFar * 2.0f);
+    }
+
+    if (!(s.him_trail.to(own) < kNoWay)) {
+        return false;
+    }
+
+    // On to the first point that is not under its feet, each way looked at as it is now.
+    look_for_run(here, kTrailGap + kTrailReach + 2.0f);
+    int to = own;
+
+    while (s.him_trail.before(to) >= 0 && Trails::flat(s.trails.point(to).at, {here.x, here.y, here.z}) < kTrailStep) {
+        const int next = s.him_trail.before(to);
+
+        if (!check_way(to, next)) {
+            s.him_point = -1;  // Another way, the next time.
+            return false;
+        }
+
+        to = next;
+    }
+
+    out = {s.trails.point(to).at, s.him_trail.to(own), false, true};
+    return true;
+}
+
+void tell_route(const Sent& sent, const char* what, double took, float away) {
+    if (++state().routes_told > kRoutesTold) {
+        return;
+    }
+
+    char text[140];
+
+    if (took > 0.0) {
+        std::snprintf(text, sizeof text, "route: class %d %s after %.1f s, %.0f from you", sent.oclass, what, took, away);
+    } else {
+        std::snprintf(text, sizeof text, "route: class %d %s, %.0f from you", sent.oclass, what, away);
+    }
+
+    state().mod->info(text);
+}
+
+// Each tick: those sent that their own code can't bring to him, for a wall or for any other reason, are led: the
+// place they walk to becomes the next corner of the way.
+void lead_enemies(const Place& hero) {
+    auto& s = state();
+    const int every = ticks(kLeadEach);
+    const double tick = 1.0 / s.disc->ticks_per_second;
+    s.him_ticks -= s.him_ticks > 0;
+    ++s.lead_turn;
+
+    for (std::size_t i = 0; i < s.sent.size(); ++i) {
+        Sent& sent = s.sent[i];
+        const Steer* how = sent.freed && !sent.died ? steer(sent.oclass) : nullptr;
+
+        if (how == nullptr) {
+            continue;
+        }
+
+        if (!s.navigation || s.dead || hero_health() <= 0 || !still_there(sent.moby, sent.oclass)
+            || (read<std::uint16_t>(sent.moby + kMobyFlags) & kFlagOwnAxes) != 0) {
+            if (sent.follow.wants()) {
+                sent.follow.end(kOnItsOwn);
+            }
+
+            continue;
+        }
+
+        // Not as it makes a move of its own, and not one that runs from him.
+        const State::OneSpecial* special = special_at(sent.moby);
+
+        if ((special != nullptr && (special->charge.busy() || special->charge.move().flees))
+            || !may_lead(sent.oclass, read<std::uint8_t>(sent.moby + kMobyState), read<std::uint8_t>(sent.moby + kMobyBehavior))) {
+            continue;
+        }
+
+        const auto data = read<std::uint32_t>(sent.moby + kMobyPvars);
+        const Place here = place_of(sent.moby);
+        const float away = flat_distance(here, hero);
+        const bool turn = (s.lead_turn + static_cast<int>(i) * 5) % every == 0;
+        const bool was_led = sent.follow.led(), wanted = sent.follow.wants();
+        const double took = sent.follow.time();
+        sent.follow.step(tick, away);
+
+        if (turn && sent.follow.looks() && away <= kLeadFar) {
+            if (sent.follow.stuck()) {
+                sent.follow.ask(false);
+            } else if (away <= static_cast<float>(kRunMost)) {
+                look_for_run({0.5f * (here.x + hero.x), 0.5f * (here.y + hero.y), 0.5f * (here.z + hero.z)},
+                             0.5f * away + 2.0f, 0.5f * std::fabs(here.z - hero.z) + kLevelWith + 3.0f);
+                Place floor = hero;
+                int surface = -1;
+
+                // He may be in the air, or on nothing.
+                if (floor_at(floor, kLevelWith, surface)
+                    && stretch({here.x, here.y, here.z}, {floor.x, floor.y, floor.z}) == Stretch::Shut) {
+                    sent.follow.ask(true);
+                }
+            }
+        }
+
+        if (sent.follow.wants()) {
+            s.route_wanted = ticks(3.0);
+
+            if (turn) {
+                Route route;
+                const bool found = find_route(here, hero, route);
+
+                if (found && !sent.follow.led()) {
+                    sent.follow.lead(route.left);
+                }
+
+                if (found && sent.follow.led()) {
+                    sent.corner = route.corner;
+                    sent.by_trail = route.by_trail;
+                    sent.follow.on(every * tick, route.left, route.clear);
+                } else if (sent.follow.led()) {
+                    sent.follow.on(every * tick, 1e9f, false);  // None just now: on to the last corner for a while.
+                }
+            }
+        }
+
+        if (!was_led && sent.follow.led()) {
+            tell_route(sent, sent.by_trail ? "led, by your trail" : "led, by the map", 0.0, away);
+        } else if (wanted && !sent.follow.wants() && (was_led || sent.follow.gave_up())) {
+            tell_route(sent, !was_led ? "found no way" : sent.follow.gave_up() ? "given up" : "let go", took, away);
+        }
+
+        if (!sent.follow.led()) {
+            continue;
+        }
+
+        for (const std::uint32_t goal : how->goals) {
+            if (goal != 0) {
+                put_place(data + goal, {sent.corner.x, sent.corner.y, sent.corner.z});
+            }
         }
     }
 }
@@ -3843,6 +4072,15 @@ void update_waves() {
 
     const Place hero = place_of(moby);
     update_trail(hero);
+    {
+        const auto since = std::chrono::steady_clock::now();
+        lead_enemies(hero);
+        state().lead_worst = std::max(
+            state().lead_worst,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count()
+        );
+    }
+
     update_map(hero);
     update_charges(hero);
     hunt_sent(hero);
@@ -4376,4 +4614,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.19.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.20.0", dds::load)
