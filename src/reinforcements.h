@@ -153,6 +153,12 @@ inline constexpr Freed kFreed[] = {
     // Crawler: the volumes it sees by, its paths, whom it waits for; and the wait before it digs itself out.
     {2502, 0x490, {0x400, 0x404, 0x410, 0x414, 0x418, 0x41C, 0x420, 0x424, 0x428, 0x42C, 0x468},
      {0x440}, {0x210, 0x3E0, 0x3F0}, {}, 0, 0x434, 0x448, 0x40C, 9},
+    // Protopet (protopet.h, protopet_check_hit_target). Off its ground (0x260) it ends itself at once: on Grelbin
+    // each one sent went up in sparkles unseen (0.21.0). Also its areas, routes, group and links; the height below
+    // which it is lost (no number is under -1 as one); how long it was blocked and the ground it stood on; and
+    // (0x290, 0x294) how often it comes back, its bites and its way of coming.
+    {2921, 0x330, {0x240, 0x25C, 0x260, 0x26C, 0x270, 0x278, 0x27C, 0x280, 0x2A0},
+     {0x180, 0x188, 0x258, 0x290, 0x294}, {0x210, 0x230}, {0x244}, 0},
 };
 
 inline const Freed* freed(int oclass) {
@@ -187,6 +193,9 @@ inline Wake wake(int oclass, int state, int behavior) {
             return {state != 0, 1, 0, true};  // Not anew: that makes it a second gun.
         case 2502:
             return {state >= 1 && state <= 5, 3, 0};
+        case 2921:
+            // Waits to be launched, or on a path or route: set up anew.
+            return {(state >= 1 && state <= 3) || (state >= 13 && state <= 15), 0, 0, true};
         default:
             return {};
     }
@@ -259,17 +268,48 @@ inline Hunt hunt(int oclass, int state, int behavior, float far, float up) {
     }
 }
 
+// A Protopet is blind without its area too, and nothing in its data says otherwise: at the end of each tick in
+// which it chases (12) it stops, and stands (6). What to do after such a tick.
+struct Pet {
+    int state = -1;     // -1 to leave it alone;
+    bool anew = false;  // starts that state, or goes on with it.
+};
+
+inline constexpr int kPetBlocked = 16;  // Its own code turns away from a wall after this many frames,
+inline constexpr int kPetWaits = 60;    // and looks for him anew after this many next to him.
+
+// `before` is its last state, `blocked` and `waited` are in frames.
+inline Pet pet(int state, int before, int blocked, int waited, float far, float up) {
+    if (state != 6 || (up < 0.0f ? -up : up) > kHuntsUp || far > kHuntsTo) {
+        return {};
+    }
+
+    if (before == 10) {
+        return {10, true};  // It was about to bite.
+    }
+
+    if (before != 12) {
+        return far <= kHunts ? Pet{12, true} : Pet{};
+    }
+
+    if (blocked >= kPetBlocked) {
+        return {16, true};
+    }
+
+    return {12, waited > kPetWaits};
+}
+
 // How far Ratchet may be from where the level put an enemy for it to be sent to him; one that keeps
-// to its ground also comes no farther than that from it.
+// to its ground also comes no farther than that from it. One that is let go of it comes from anywhere.
 inline constexpr float kRoamsNear = 80.0f;
 inline constexpr float kBoundNear = 30.0f;
 inline constexpr float kRoamsLevel = 15.0f;  // The same, up or down.
 inline constexpr float kBoundLevel = 8.0f;
 
 // Whether to hold copies of a kind whose copies failed where the level put them: only with All possible,
-// and only when it is known what to do to them. The Protopets and Receiver Bots fight on other levels.
+// and only when it is known what to do to them. The Receiver Bots fight on other levels.
 inline bool worth_a_try(int oclass, bool all) {
-    return all && (freed(oclass) != nullptr || oclass == 2921 || oclass == 3809);
+    return all && (freed(oclass) != nullptr || oclass == 3809);
 }
 
 // ---- How they did ----

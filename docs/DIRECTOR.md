@@ -174,15 +174,17 @@ each kind that is copied, where those numbers are. As a copy is held, they are r
 
 | | Sent when the player is | May come |
 |---|---|---|
-| Free: none of its numbers names a path or area | within 80 units of its original, and 15 up or down | anywhere valid |
+| Free: none of its numbers names a path or area | within 80 units of its original, and 15 up or down; from anywhere if it is let go of its ground (`kFreed`) | anywhere valid |
 | Keeps to its ground: at least one does, or its code needs one | within 30 units, and 8 up or down | within 30 units of its original |
 | Part of its place, or its code not understood | never (the second kind with All possible) | |
 
 Some kinds did not wake when they were copied beside their originals (`kNoCopy` in `src/game.h`). With All
 possible, those that the mod knows how to wake (2502 Spitting Dune Crawler, 3747 Elite Henchman, 3748 Brute,
-Class II), and two that fight on other levels (2921 Protopet, 3809 Receiver Bot), are held for the waves only.
-This comes from reading the decomp. A log of 0.13.0 shows the Crawlers waking and moving on Tabora; nobody has
-seen the others yet.
+Class II, 2921 Protopet), and one that fights on other levels (3809 Receiver Bot), are held for the waves only.
+This comes from reading the decomp. In the real game the Crawlers come and fight on Tabora, also 170 units from
+theirs (0.21.0). Protopets were sent there as they are until 0.21.0, and all of them vanished: off its area its own code
+ends one at once. Since 0.22.0 they are in `kFreed`, and `pet` carries their chase on, which their code breaks off each
+tick for want of a target; that is not played yet. Nobody has seen the others.
 
 `kFreed` in the same file lists kinds that are let go when they come (2466 Swamp Beast, 2501 Brute, 2638
 Chickenbot): the numbers that tie them become -1, which their code takes as "no area" and then sees by
@@ -258,7 +260,9 @@ avoids dead ends. `plan_flight` goes there in straight pieces, each checked agai
 
 ### Smarter navigation
 
-All of this can be switched off in the settings, and none of it has been seen in the real game yet.
+All of this can be switched off in the settings. A log of 0.21.0 on Tabora shows it run in the real game: maps of 480 to 800
+squares at 1.2 ms in the slowest tick, enemies that start behind on the trail, and Crawlers led by map, by trail and to the side.
+Not seen there yet: the other kinds being led, and a trail read back from its file.
 
 - **The trail** (`src/trails.h`). As Ratchet walks, a point every 2 units, at most 2,048 in a level, each linked to those one can walk
   straight to. Only in states in which he is on his own feet (`on_foot`, from OpenRAC's `hero_pose`) and with the

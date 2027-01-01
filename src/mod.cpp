@@ -184,6 +184,7 @@ struct Sent {
     bool by_trail = false;   // on his trail, not the map.
     bool side = false;       // It goes round to his side,
     bool sided = false;      // or has.
+    int waited = 0;          // Frames a Protopet has stood next to him.
 };
 
 // An enemy of the level, looked at twice a second for whether it is in a fight with Ratchet.
@@ -377,6 +378,7 @@ struct State {
 
     bool special_on = true;
     std::vector<OneSpecial> specials;
+    std::vector<std::uint32_t> painted;  // All that wore a special's look since the level began.
     int next_special = -1;  // Comes first in the wave now starting.
     int asked_special = -1; // From the menu; the next press asks for the kind after.
     bool special_due = false;
@@ -1497,6 +1499,7 @@ void make_special(const Reserve& reserve, int kind) {
         state().mod->moby_material(
             piece.moby, OPENRAC_MOBY_MATERIAL_ENERGY_AT(8), special.colour
         );
+        state().painted.push_back(piece.moby);
     }
 
     write<std::int16_t>(
@@ -1827,6 +1830,14 @@ void set_enemy_count(int level) {
     state().asked_wave = false;
     state().incoming_ticks = 0;
     state().specials.clear();
+
+    // As he starts again after a death OpenRAC keeps a moby's look, and the next enemy in its place wore it: an
+    // ordinary one in a special's colour (0.21.0 on Tabora).
+    for (const std::uint32_t moby : state().painted) {
+        state().mod->moby_material(moby, OPENRAC_MOBY_MATERIAL_NONE, 0xFFFFFFu);
+    }
+
+    state().painted.clear();
     state().map = -1;
     state().mapping = false;
     state().map_wait = 0;
@@ -2641,7 +2652,15 @@ bool in_reach(const Reserve& reserve, const Place& hero) {
            && !state().tallies.given_up(reserve.pieces[0].oclass);
 }
 
-// The held enemy to send: the nearest in reach. For a wave that was asked for anyone will do: then
+// Whether it may come by itself: also from anywhere, if it is let go of its ground. Crawlers sent 170 units from
+// theirs fought as well as any (0.21.0), while waves waited for minutes wherever none belonged near.
+bool may_come(const Reserve& reserve, const Place& hero) {
+    const int oclass = reserve.pieces[0].oclass;
+    return in_reach(reserve, hero)
+           || (reserve.freed != nullptr && !state().tallies.given_up(oclass) && !state().far_tallies.given_up(oclass));
+}
+
+// The held enemy to send: the nearest that may come. For a wave that was asked for anyone will do: then
 // the nearest that roams, and last the nearest that may only stand there. -1 for none.
 int nearest_reserve(const Place& hero) {
     int best = -1;
@@ -2651,7 +2670,7 @@ int nearest_reserve(const Place& hero) {
         const Reserve& reserve = state().reserves[i];
         float away = flat_distance(reserve.home, hero);
 
-        if (!in_reach(reserve, hero)) {
+        if (!may_come(reserve, hero)) {
             if (!state().asked_wave) {
                 continue;
             }
@@ -3977,13 +3996,45 @@ void lead_enemies(const Place& hero) {
     }
 }
 
+// Keeps a Protopet at him, and lets it do what it was about to do. The steps of its chase are its own.
+void hunt_pet(Sent& sent, std::uint32_t data, float far, float up) {
+    const std::uint32_t moby = sent.moby;
+    const std::uint32_t blocked = data + 0x180u;
+    const bool waits = read<std::uint8_t>(moby + kMobyCommand) == 1;
+    const Pet next = pet(read<std::uint8_t>(moby + kMobyState), read<std::uint8_t>(moby + kMobyStateBefore),
+                         read<std::int32_t>(blocked), sent.waited, far, up);
+
+    // After five seconds against a wall it would end itself.
+    if (read<std::int32_t>(blocked) > 240) {
+        write<std::int32_t>(blocked, kPetBlocked);
+    }
+
+    if (next.state < 0) {
+        return;
+    }
+
+    if (next.anew) {
+        start_state(moby, next.state, read<std::uint8_t>(moby + kMobyBehavior));
+        // What it goes back to.
+        write<std::uint8_t>(moby + kMobyStateBefore, 12);
+        sent.waited = 0;
+        return;
+    }
+
+    write<std::uint8_t>(moby + kMobyState, static_cast<std::uint8_t>(next.state));
+    write<std::uint8_t>(
+        moby + kMobyStateBits, static_cast<std::uint8_t>(read<std::uint8_t>(moby + kMobyStateBits) | kStateStarted)
+    );
+    sent.waited = waits ? sent.waited + 1 : 0;
+}
+
 // Every tick: those let go of their ground that see nobody without it are kept at Ratchet (hunt).
 void hunt_sent(const Place& hero) {
     if (state().dead || hero_health() <= 0) {
         return;
     }
 
-    for (const Sent& sent : state().sent) {
+    for (Sent& sent : state().sent) {
         if (!sent.freed || sent.died || !still_there(sent.moby, sent.oclass)) {
             continue;
         }
@@ -3997,6 +4048,12 @@ void hunt_sent(const Place& hero) {
         }
 
         const Place now = place_of(sent.moby);
+
+        if (sent.oclass == 2921) {
+            hunt_pet(sent, data, flat_distance(now, hero), now.z - hero.z);
+            continue;
+        }
+
         const Hunt next = hunt(sent.oclass, read<std::uint8_t>(sent.moby + kMobyState),
                                read<std::uint8_t>(sent.moby + kMobyBehavior), flat_distance(now, hero),
                                now.z - hero.z);
@@ -4134,7 +4191,7 @@ void tell_none(const Place& hero, bool none) {
     char text[200];
     std::snprintf(
         text, sizeof text,
-        "wave: due, but nobody near can come: %d held in the level, %d of them keep to their ground",
+        "wave: due, but nobody can come: %d held in the level, %d of them keep to their ground",
         static_cast<int>(state().reserves.size()), bound
     );
     std::string line = text;
@@ -4749,4 +4806,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.21.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.22.0", dds::load)

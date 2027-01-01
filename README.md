@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.21.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.22.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
@@ -81,12 +81,13 @@ after an easy wave, up to a minute after a bad one.
 A wave also waits while you are nearly dead, and none comes in an arena
 challenge, on ship levels or while you play as Clank. The enemies are copies made as the level loads,
 held out of the game until they are needed: up to two of each enemy and 48 in a level, and new ones
-at each load or respawn. Only those whose own ground is within 80 units of you come, 9 to 18 units
+at each load or respawn. Kinds that are let go of their ground (below) come from anywhere in the level, others
+only if their own ground is within 80 units of you. They appear 9 to 18 units
 from you, over open floor and behind the camera where there is room.
 
 Many enemies can only see and fight inside their own part of the level. Swamp Beasts, the Thugs-4-Less
-Brutes and the Megacorp Chickenbots are let go of theirs when they come, and the mod keeps
-them after you while you are within 40 units (the last two only since 0.13.1, not played yet). The others come only while you are
+Brutes, the Megacorp Chickenbots, Tabora's Crawlers and the Protopets are let go of theirs when they come, and the mod keeps
+them after you while you are within 40 units (the Protopets only since 0.22.0, not played yet). The others come only while you are
 within 30 units of where the level put them, and come no farther than that from it themselves. A few kinds
 whose code is not understood yet never come, unless **Which enemies** is All possible; Tabora,
 Boldan, Snivelak and Grelbin need that for most of theirs. Siberius has none. This list, in

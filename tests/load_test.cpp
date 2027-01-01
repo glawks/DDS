@@ -268,7 +268,8 @@ int g_bumps, g_white;  // Hits on Ratchet by a charge, and the times one was dra
 float g_bump;
 int host_slot_of(openrac_gaddr m) { return (int)((m - kMobys) / kMobyBytes); }
 int host_hit(openrac_mod*, const openrac_hit* h) { CHECK(h->size == sizeof *h && moby_address(h->victim) == kHeroAt && moby_address(h->attacker) != kHeroAt && h->mask == kBite && std::fabs(std::hypot(h->position[0], h->position[1]) - 1) < 0.01); g_bump = h->damage; ++g_bumps; return OPENRAC_HOOK_OK; }
-int host_paint(openrac_mod*, openrac_gaddr, std::uint32_t material, std::uint32_t colour) { g_white += colour == 0xFFFFFF; CHECK(OPENRAC_MOBY_MATERIAL_KIND(material) == OPENRAC_MOBY_MATERIAL_ENERGY); ++g_painted; return OPENRAC_HOOK_OK; }
+std::map<openrac_gaddr, std::uint32_t> g_worn;  // As OpenRAC: a death and a new start leave a moby its look.
+int host_paint(openrac_mod*, openrac_gaddr m, std::uint32_t material, std::uint32_t colour) { if (material == OPENRAC_MOBY_MATERIAL_NONE) { g_worn.erase(m); return OPENRAC_HOOK_OK; } g_worn[m] = colour; g_white += colour == 0xFFFFFF; CHECK(OPENRAC_MOBY_MATERIAL_KIND(material) == OPENRAC_MOBY_MATERIAL_ENERGY); ++g_painted; return OPENRAC_HOOK_OK; }
 void* host_function(const char* name) {
     if (!std::strcmp(name, g_disc->spawn_ammo)) return (void*)game_ammo;
     if (!std::strcmp(name, g_disc->make_moby)) return (void*)game_make;
@@ -976,9 +977,80 @@ int main(int argc, char** argv) {
             CHECK(doing(11, 3, 5, x, 0) == 11300 && doing(1, 0, 0, x, 0) == 1000);
             CHECK(doing(1, 0, 5, x + 60, 0) == 1000 && doing(1, 0, 5, x, 20) == 1000);
         }
+        // Crawlers and Protopets belong far off: a wave comes by itself all the same. And a Protopet off its ground is
+        // not ended by its own code, nor blind: it comes, bites, and turns from a wall.
+        const std::string reach = std::exchange(g_reach, "all");
+        g_tie = 0;
+        CHECK(load(&api, handle) == 0);
+        for (const auto& [kind, level] : {std::pair{2502, 8}, std::pair{2921, 19}}) {
+            g_kind = kind;
+            g_level = level;
+            start(0);
+            put<float>(kHeroAt + kMobyPosition, -150.0f);
+            for (int s : g_copy_slots) if (s < 500) {
+                const auto m = moby_address(s), d = copy_data(s);
+                put<std::uint32_t>(d, d + 0x20), put<float>(d + 0x20 + kBlockHealth, 5.0f);
+                put<std::uint8_t>(m + kMobyState, kind == 2921 ? s % 3 == 0 ? 14 : 6 : 8);
+                if (kind == 2921) for (std::uint32_t at : {0x25Cu, 0x260u, 0x26Cu, 0x278u, 0x27Cu, 0x280u, 0x258u}) put<std::int32_t>(d + at, 3);
+                if (kind == 2921) put<float>(d + 0x2A0, 250.0f), put<std::int16_t>(d + 0x292, 4), put<std::int32_t>(d + 0x180, 400), put<float>(d + 0x244, 8.0f);
+            }
+            g_log.clear();
+            play(130);
+            CHECK(out().size() >= 2 && told("pace: wave after") >= 1 && told("nobody can come") == 0);
+        }
+        for (int s : out()) {
+            const auto m = moby_address(s), d = copy_data(s);
+            for (std::uint32_t at : {0x240u, 0x25Cu, 0x260u, 0x26Cu, 0x270u, 0x278u, 0x27Cu, 0x280u}) CHECK(get<std::int32_t>(d + at) == -1);
+            CHECK(!(get<float>(d + 0x2A0) >= -1e9f) && get<std::int32_t>(d + 0x290) == 0 && get<std::int32_t>(d + 0x258) == 0 && get<std::int32_t>(d + 0x180) == 0 && get<float>(d + 0x244) >= 30);
+            if (s % 3 == 0) CHECK(get<std::uint8_t>(m + kMobyState) == 0);
+            put<std::uint16_t>(m + kMobyFlags, get<std::uint16_t>(m + kMobyFlags) | kFlagHasBlocks);
+            for (int o : out()) if (o != s) put<std::uint8_t>(moby_address(o) + kMobyState, 0xFD);
+            // Its own code as in protopet_run_state_machine, blind: a chase ends each tick in state 6.
+            const float him = get<float>(kHeroAt + kMobyPosition);
+            put<float>(m + kMobyPosition, him + 14), put<float>(m + kMobyPosition + 4, 0.0f), put<float>(m + kMobyPosition + 8, 0.0f);
+            const auto st = [&] { return (int)get<std::uint8_t>(m + kMobyState); };
+            const auto set = [&](int next) { put<std::uint8_t>(m + kMobyStateBefore, (std::uint8_t)st()), put<std::uint8_t>(m + kMobyState, (std::uint8_t)next), put<std::uint8_t>(m + kMobyStateBits, get<std::uint8_t>(m + kMobyStateBits) & ~1); };
+            set(6);
+            int bites = 0, turns = 0, chases = 0, stands = 0, busy = 0;
+            for (int i = 0; i < 20 * disc.ticks_per_second; ++i) {
+                const bool entered = (get<std::uint8_t>(m + kMobyStateBits) & 1) == 0;
+                put<std::uint8_t>(m + kMobyStateBits, get<std::uint8_t>(m + kMobyStateBits) | 1);
+                const float away = get<float>(m + kMobyPosition) - him;
+                if (st() == 6) ++stands;
+                if (st() == 12) {
+                    if (entered) ++chases, put<std::uint8_t>(m + kMobyCommand, 0);
+                    const bool wall = away < 8 && turns == 0;
+                    put<std::int32_t>(d + 0x180, wall ? get<std::int32_t>(d + 0x180) + 1 : 0);
+                    if (get<std::uint8_t>(m + kMobyCommand) == 1) { if (away < 3.2f) set(10); }
+                    else if (away < 3.2f) put<std::uint8_t>(m + kMobyCommand, 1);
+                    else if (!wall) put<float>(m + kMobyPosition, him + away - 0.1f);
+                    set(6);
+                } else if (st() == 10 || st() == 16) {
+                    if (entered) busy = 20, ++(st() == 10 ? bites : turns);
+                    else if (--busy == 0) set(get<std::uint8_t>(m + kMobyStateBefore));
+                }
+                frame();
+            }
+            CHECK(bites >= 5 && turns == 1 && chases < bites + 5 && stands <= 1);
+            break;
+        }
+        // A special's look is taken off as he starts again: the level's mobys are the same ones.
+        g_kind = 2502;
+        g_level = 8;
+        start(0);
+        g_worn.clear();
+        g_asked_special = 1;
+        g_tick(g_tick_user, 0);
+        play(4);
+        CHECK(g_worn.size() >= 1);
+        const auto again = std::exchange(g_restart, nullptr);
+        start(0);
+        g_restart = again;
+        CHECK(g_worn.empty());
+        g_reach = reach;
         g_kind = 2466;
         g_level = 1;
-        g_tie = 0;
+        CHECK(load(&api, handle) == 0);
         put<float>(kHeroAt + kMobyPosition, 0.0f);
         // What keeps one that is asked for from coming is said: on screen too.
         start(0);

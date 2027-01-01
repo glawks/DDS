@@ -451,6 +451,13 @@ int main() {
         CHECK(hunt(3747, 1, 0, 10, 0).state == 21 && hunt(3747, 22, 2, 10, 0).behavior == 1 && hunt(3747, 22, 1, 50, 0).state == 9);
         CHECK(hunt(3748, 1, 0, 10, 0).state == 19 && hunt(3748, 21, 2, 10, 0).timer == 0x240 && hunt(3748, 21, 1, 50, 0).state == 13);
     }
+    // A Protopet, blind: stood up it is set after him, goes on, bites when its own code meant to, and turns from a wall.
+    CHECK(pet(6, 0, 0, 0, 10, 0).state == 12 && pet(6, 0, 0, 0, 10, 0).anew && pet(6, 0, 0, 0, 35, 0).state == -1);
+    CHECK(pet(6, 12, 0, 0, 35, 0).state == 12 && !pet(6, 12, 0, 0, 35, 0).anew && pet(6, 12, 0, kPetWaits + 1, 2, 0).anew);
+    CHECK(pet(6, 10, 99, 0, 2, 0).state == 10 && pet(6, 12, kPetBlocked, 0, 9, 0).state == 16);
+    CHECK(pet(6, 12, 0, 0, 41, 0).state == -1 && pet(6, 12, 0, 0, 5, -11).state == -1);
+    for (int st = 0; st < 20; ++st) if (st != 6) CHECK(pet(st, 12, 0, 0, 5, 0).state == -1);
+    CHECK(wake(2921, 14, 2).now && !wake(2921, 6, 2).now && !wake(2921, 17, 3).now && !set_up(2921, 0, 0) && freed(2921) != nullptr);
     // Room to stand: a wall two away, one at one away, a thin post between two lines, a low roof, a
     // slope, and a crate beside it but not under its chin.
     {

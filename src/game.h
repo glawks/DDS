@@ -68,6 +68,7 @@ inline constexpr std::uint32_t kMobyBehavior = 0x95u;   // u8: and what its clas
 inline constexpr std::uint32_t kMobyStateTime = 0x96u;  // u16: frames in it,
 inline constexpr std::uint32_t kMobyStateBits = 0xBEu;  // u8: and these, cleared by a new one.
 inline constexpr std::uint8_t kStateStarted = 0x3u;
+inline constexpr std::uint32_t kMobyCommand = 0xBCu;    // u8: which step of its state it is in, in most classes.
 inline constexpr std::uint32_t kMobyInView = 0x31u;     // u8: drawn last frame.
 inline constexpr std::uint32_t kMobyFlags = 0x34u;      // u16:
 inline constexpr std::uint16_t kFlagHidden = 0x1u;      // not drawn,

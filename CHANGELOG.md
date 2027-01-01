@@ -2,6 +2,23 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.22.0
+
+From a log of 0.21.0 on Tabora and Grelbin. The causes are from that log and the decompiled code; the fixes are tested against a
+pretend game only.
+
+- **Grelbin's waves were only a puff of sparkles.** A Protopet away from its own area ends itself at once, so all
+  that were sent vanished. They are now let go of their area, routes and group, and kept after you within 40 units, with their own chase, bite and turn
+  from walls.
+- **Waves no longer wait for you to walk near the right spot.** An enemy that is let go of its ground (Swamp Beasts, Brutes, Chickenbots,
+  Crawlers, guards, Protopets) comes from anywhere in the level; before, its ground had to be within 80 units, and on Tabora a
+  wave was due for about two minutes. In that log Crawlers sent 170 units from theirs fought as usual. The 48 held in a level are used up sooner this way;
+  they are made again as you start again or come back.
+- **An ordinary enemy no longer wears a special's colour.** After a death OpenRAC keeps the look on the same place in memory, and the
+  next enemy there was a plain Crawler in the Caffeinated Intern's purple. The mod takes the look off as you start again.
+- Seen in the real game with 0.21.0: enemies from behind on your trail, Crawlers led round walls and to your side, the floor map
+  (1.2 ms in its slowest tick).
+
 ## 0.21.0
 
 Tested against a pretend game only. The states and places of each kind are from the decompiled code.
