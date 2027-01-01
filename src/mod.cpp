@@ -65,8 +65,7 @@ constexpr float kFlat = 0.7f;        // The least a floor's normal points up.
 constexpr float kEyeHeight = 1.0f;   // Of the lines that look for walls.
 constexpr int kRunMost = 22;         // The most units one charges.
 constexpr float kRunWide = 0.8f;     // Half as wide as it is as it runs,
-constexpr float kRunReach = 2.0f;    // and it hits this near,
-constexpr float kRunHigh = 1.6f;     // unless he is this far over it.
+constexpr float kRunHigh = 1.6f;     // and it hits him unless he is this far over it.
 constexpr float kDeepest = 6.0f;     // How far under an enemy its floor may be.
 constexpr float kRoomWide = 1.6f;    // An enemy comes where this much all round it is free,
 constexpr float kRoomHigh = 2.5f;    // and this much over it: times its size for a special one.
@@ -261,7 +260,7 @@ struct State {
         double counted = 0.0;     // of that up to the last tick,
         double unseen = 0.0;      // and what it lost to anything else.
 
-        // Its charge: from here, this way, with the floor at each unit of it.
+        // Its own move: from here, this way, with the floor at each unit of it.
         Charge charge{};
         Place from{};
         float turn = 0.0f;
@@ -1284,6 +1283,7 @@ void make_special(const Reserve& reserve, int kind) {
     }
 
     state().specials.push_back({self.moby, self.oclass, kind, found});
+    state().specials.back().charge = Charge(kind == kBerserker ? kDash : kCharge);
     read_health(state().specials.back());
 }
 
@@ -2450,7 +2450,7 @@ int run_way(const Place& from, float turn, int far, std::array<float, kRunMost +
     return std::min(far, kRunMost);
 }
 
-// The Bodyguard's charge: this tick of it. The game's own code goes on meanwhile, so that it is hit and
+// The Bodyguard's charge or the Intern's dash: this tick of it. The game's own code goes on meanwhile, so that it is hit and
 // animated as ever; where it is and how it leans are the mod's.
 void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     Charge& charge = one.charge;
@@ -2470,7 +2470,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         || hero_health() <= 0) {
         if (charge.busy()) {
             charge.end();
-            state().mod->info("charge: broken off");
+            state().mod->info(std::string(charge.move().name) + ": broken off");
         }
 
         paint(false);
@@ -2488,7 +2488,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         paint(false);
         return;
     case Charge::Do::AskWay:
-        look_for_run(here, static_cast<float>(Charge::kFar));
+        look_for_run(here, static_cast<float>(charge.move().far));
 
         // All the way to him, or not at all.
         if (behavior != how.walks || std::fabs(hero.z - here.z) > kLevelWith
@@ -2505,20 +2505,38 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         one.turn = to_him;
         break;
     case Charge::Do::Launch: {
-        look_for_run(at, static_cast<float>(kRunMost) + 2.0f);
+        look_for_run(at, static_cast<float>(charge.hopping() ? kHop : kRunMost) + 2.0f);
+
+        // To one side and then the other, or whichever there is room on.
+        if (charge.hopping()) {
+            const float side = charge.hops() % 2 == 0 ? 1.0f : -1.0f;
+            const float turn = static_cast<float>(kHopTurn);
+            one.turn = to_him + side * turn;
+            int room = run_way(at, one.turn, kHop, one.floors);
+
+            if (room < kHop) {
+                one.turn = to_him - side * turn;
+                room = run_way(at, one.turn, kHop, one.floors);
+            }
+
+            charge.launch(room);
+            break;
+        }
+
         const int far = run_way(
-            at, one.turn, static_cast<int>(std::ceil(away + Charge::kPast)), one.floors
+            at, one.turn, static_cast<int>(std::ceil(away + charge.move().past)), one.floors
         );
         charge.launch(far);
         break;
     }
     case Charge::Do::Hold:
     case Charge::Do::Move:
+    case Charge::Do::Land:
     case Charge::Do::Stop:
         break;
     }
 
-    if (next == Charge::Do::Move || next == Charge::Do::Stop) {
+    if (next == Charge::Do::Move || next == Charge::Do::Land || next == Charge::Do::Stop) {
         const auto run = static_cast<float>(charge.run());
         const int whole = std::min(static_cast<int>(run), kRunMost - 1);
         const float part = run - static_cast<float>(whole);
@@ -2530,7 +2548,9 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         at.z += floor + part * (after - floor) - one.floors[0];
 
         // Into him, unless he is over it.
-        if (!charge.struck() && flat_distance(at, hero) < kRunReach && std::fabs(hero.z - at.z) < kRunHigh) {
+        if (!charge.hopping() && !charge.struck()
+            && flat_distance(at, hero) < static_cast<float>(charge.move().reach)
+            && std::fabs(hero.z - at.z) < kRunHigh) {
             charge.strike();
             openrac_hit hit{};
             hit.size = sizeof hit;
@@ -2547,11 +2567,15 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
             state().mod->api().moby_hit(state().mod->handle(), &hit);
         }
 
-        if (next == Charge::Do::Stop) {
+        if (next != Charge::Do::Move) {
             one.from = at;
+        }
+
+        if (next == Charge::Do::Stop) {
             char text[120];
             std::snprintf(
-                text, sizeof text, "charge: ran %.0f, %s", charge.run(), charge.struck() ? "hit you" : "missed"
+                text, sizeof text, "%s: %d hops, ran %.0f, %s", charge.move().name, charge.hops(), charge.run(),
+                charge.struck() ? "hit you" : "missed"
             );
             state().mod->info(text);
         }
@@ -2560,7 +2584,11 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     paint(charge.lit());
     put_place(one.moby + kMobyPosition, at);
     write<float>(one.moby + kMobyPitch, static_cast<float>(charge.lean()));
-    write<float>(one.moby + kMobyYaw, one.turn);
+    // It looks at him as it hops.
+    write<float>(
+        one.moby + kMobyYaw,
+        std::remainder((charge.hopping() ? to_him : one.turn) + static_cast<float>(charge.jitter()), 6.2831853f)
+    );
 
     const auto data = read<std::uint32_t>(one.moby + kMobyPvars);
 
@@ -2575,7 +2603,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
 
 void update_charges(const Place& hero) {
     for (State::OneSpecial& one : state().specials) {
-        const Charger* how = one.kind == kBrute ? charger(one.oclass) : nullptr;
+        const Charger* how = one.kind != kCourier ? charger(one.oclass) : nullptr;
 
         if (how != nullptr) {
             charge(one, *how, hero);
@@ -3324,4 +3352,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.12.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.13.0", dds::load)

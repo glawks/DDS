@@ -1012,6 +1012,37 @@ int main(int argc, char** argv) {
             CHECK(y() > hero.y + 2 && y() < hero.y + 6 && g_bumps == (how == 0) && told(how == 0 ? "hit you" : "missed") == 1);
             CHECK(how != 0 || g_bump == std::ceil(4 * kSpecialKinds[kBrute].damage));
         }
+        // The Intern's dash: in from side to side, a stop, a blink, and at him; once.
+        for (int how = 0; how < 2; ++how) {
+            const auto again = std::exchange(g_restart, nullptr);
+            g_body = -1;
+            start(0);
+            g_restart = again;
+            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x50); put<std::uint8_t>(d + 0x50 + 0x14, 4); put<float>(d + 0x50, 40.0f); put<float>(moby_address(s) + kMobyScale, 1.0f); }
+            g_asked_special = how == 0 ? 1 : kSpecials;
+            while (g_asked_special > 0) g_tick(g_tick_user, 0);
+            play(1);
+            std::uint32_t m = 0;
+            for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[kBerserker].size)) m = moby_address(s);
+            CHECK(m != 0);
+            g_body = (int)((m - kMobys) / kMobyBytes);
+            const float hx = get<float>(kHeroAt + kMobyPosition), hy = get<float>(kHeroAt + kMobyPosition + 4);
+            const auto x = [&] { return get<float>(m + kMobyPosition) - hx; };
+            const auto y = [&] { return get<float>(m + kMobyPosition + 4) - hy; };
+            put<std::uint8_t>(m + kMobyBehavior, 3);
+            g_bumps = g_white = 0;
+            g_log.clear();
+            for (int i = 0; i < 600 && near(y(), i == 0 ? y() : -14); ++i) { put<float>(m + kMobyPosition, hx); put<float>(m + kMobyPosition + 4, hy - 14); put<float>(m + kMobyPosition + 8, get<float>(kHeroAt + kMobyPosition + 8)); frame(); }
+            float left = 0, right = 0;
+            for (; g_white == 0 && told("dash:") == 0; frame()) { left = std::min(left, x()); right = std::max(right, x()); CHECK(g_bumps == 0); }
+            CHECK(g_white == 1 && left < -2 && right < 1 && y() > -9 && y() < -6);  // One side, back, and again.
+            // He steps aside as it comes.
+            const float from = y();
+            for (int i = 0; i < 300 && told("dash: 3 hops, ran") == 0; ++i) { if (how == 1 && y() > from + 0.5f) put<float>(kHeroAt + kMobyPosition, hx + 5); frame(); }
+            put<float>(kHeroAt + kMobyPosition, hx);
+            CHECK(y() > 1 && y() < 5 && g_white == 2 && g_bumps == (how == 0) && told(how == 0 ? "hit you" : "missed") == 1);
+            CHECK(how != 0 || g_bump == std::ceil(4 * kSpecialKinds[kBerserker].damage));
+        }
         g_body = -1;
         // One that the game leaves there with no health (a Swamp Beast of 0.11.0) is taken away: counted
         // once, its bar closed. Not while it still falls.

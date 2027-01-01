@@ -2,6 +2,14 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.13.0
+
+Tested against a pretend game only, like 0.12.0.
+
+- **The Caffeinated Intern dashes.** Up to three quick hops in from side to side, a second of jittering on the spot
+  (the time to hit it), two white blinks, and a fast dart at you. Every 4 s at most, from 5 to 16 units off, with
+  a clear way and safe floor. As with the Bodyguard: Swamp Beasts only, a hit that knocks it down stops it.
+
 ## 0.12.0
 
 Seen in the real game with 0.11.3 (Oozla, Lancer): hits on ordinary and special enemies take what they should, and

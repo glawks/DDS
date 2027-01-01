@@ -443,34 +443,59 @@ int main() {
         CHECK(!until(Do::AskWay, 5.0) && !until(Do::AskWay, 17.0) && !c.busy());
         c = Charge{};
         t = 0.0;
-        CHECK(until(Do::AskWay, 10) && std::fabs(t - Charge::kFirst) < 0.05);
+        CHECK(until(Do::AskWay, 10) && std::fabs(t - kCharge.first) < 0.05);
         c.wait();
         t = 0.0;
-        CHECK(until(Do::AskWay, 10) && std::fabs(t - Charge::kLookAgain) < 0.05 && c.lean() == 0);
+        CHECK(until(Do::AskWay, 10) && std::fabs(t - kLookAgain) < 0.05 && c.lean() == 0);
         c.start();
         t = 0.0;
         int blinks = 0;
         for (bool was = false; c.phase() == Charge::Phase::Rear; ) {
             const Do now = c.step(1 / 60.0, 10);
             t += 1 / 60.0;
-            CHECK(c.lean() <= 0 && c.lean() >= -Charge::kBack);
+            CHECK(c.lean() <= 0 && c.lean() >= -kCharge.back);
             if (now == Do::Launch) break;
-            CHECK(now == (t < Charge::kRear - Charge::kLock - 1e-6 ? Do::Aim : Do::Hold) || std::fabs(t - Charge::kRear + Charge::kLock) < 0.02);
+            CHECK(now == (t < kCharge.rear - kCharge.lock - 1e-6 ? Do::Aim : Do::Hold) || std::fabs(t - kCharge.rear + kCharge.lock) < 0.02);
             blinks += c.lit() && !was;
             was = c.lit();
         }
-        CHECK(blinks >= 2 && blinks <= 3 && std::fabs(t - Charge::kRear) < 0.03 && c.lean() < -0.49);
+        CHECK(blinks >= 2 && blinks <= 3 && std::fabs(t - kCharge.rear) < 0.03 && c.lean() < -0.49);
         c.launch(14);
         t = 0.0;
-        CHECK(until(Do::Stop, 0) && c.run() == 14 && t > 14 / Charge::kSpeed && t < 14 / Charge::kSpeed + 0.2 && !c.lit());
-        CHECK(std::fabs(c.lean() - Charge::kDown) < 0.01);
+        CHECK(until(Do::Stop, 0) && c.run() == 14 && t > 14 / kCharge.speed && t < 14 / kCharge.speed + 0.2 && !c.lit());
+        CHECK(std::fabs(c.lean() - kCharge.down) < 0.01);
         while (c.busy()) c.step(1 / 60.0, 10);
         t = 0.0;
-        CHECK(until(Do::AskWay, 10) && std::fabs(t - Charge::kAgain) < 0.05);
+        CHECK(until(Do::AskWay, 10) && std::fabs(t - kCharge.again) < 0.05);
         c.start();
         c.step(1 / 60.0, 10);
         c.end();  // Knocked out of it.
         CHECK(!c.busy() && c.lean() == 0 && !c.lit());
+        // The dash: three hops, a stop to hit it in, two blinks, and off. Close by, no hops.
+        for (const bool close : {false, true}) {
+            c = Charge(kDash);
+            CHECK(until(Do::AskWay, 10));
+            c.start();
+            const double away = close ? 3 : 10;
+            int lands = 0, lights = 0;
+            double rest = 0;
+            bool was = false, shook = false;
+            for (int i = 0; i < 600; ++i) {
+                const Do now = c.step(1 / 60.0, away);
+                if (now == Do::Launch && !c.hopping()) break;
+                if (now == Do::Launch) c.launch(kHop);
+                if (now == Do::Land) { ++lands; CHECK(c.run() == kHop && c.hopping()); }
+                rest += c.phase() == Charge::Phase::Rest ? 1 / 60.0 : 0;
+                shook |= std::fabs(c.jitter()) > 0.2;
+                lights += c.lit() && !was;
+                was = c.lit();
+                CHECK(i < 599 && !c.struck());
+            }
+            CHECK(lands == (close ? 0 : 3) && lights == 2 && shook && c.jitter() == 0 && std::fabs(rest - kDash.rest) < 0.04);
+            c.launch(12);
+            t = 0;
+            CHECK(until(Do::Stop, 0) && c.phase() == Charge::Phase::Recover && t < 0.6);
+        }
         CHECK(charger(2466) != nullptr && charger(2501) == nullptr);
     }
     // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.

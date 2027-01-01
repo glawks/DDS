@@ -4,11 +4,11 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.12.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.13.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
-Bodyguard's charge and the arena rounds still have to be played.
+Bodyguard's charge, the Intern's dash and the arena rounds still have to be played.
 
 [How the director works](docs/DIRECTOR.md) explains the whole system, its numbers and its weak points, for
 anyone reviewing or changing it.
@@ -110,6 +110,8 @@ if there are more. An enemy whose health can't be read shows its name alone. The
 `src/health_bar.h`.
 
 On Oozla the Bodyguard **charges**: it rears back and blinks white, then runs at where you were. Step aside or jump.
+The Intern **dashes**: hops in from side to side, jitters on the spot, which is the time to hit it, blinks white, and
+darts at you.
 
 However big the gun, it can only take so much off one in a second: the time in the table is under constant
 fire. The health and hits come on top of the difficulty. **Send a special enemy** in OpenRAC's menu brings each in turn.
