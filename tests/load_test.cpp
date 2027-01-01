@@ -1123,7 +1123,7 @@ int main(int argc, char** argv) {
                 CHECK(told("charge: broken off") == 1 && near(y(), hero.y - 10) && g_bumps == 0);
                 continue;
             }
-            for (int i = 0; i < 300 && told("charge: ran") == 0; ++i) {
+            for (int i = 0; i < 300 && told("charge: 0 hops, ran") == 0; ++i) {
                 // He steps aside, or jumps, as it starts.
                 if (how == 1) put<float>(kHeroAt + kMobyPosition, hero.x + (y() > hero.y - 9.9f ? 5.0f : 0.0f));
                 if (how == 4) put<float>(kHeroAt + kMobyPosition + 8, hero.z + (y() > hero.y - 9.9f ? 2.0f : 0.0f));
@@ -1168,7 +1168,7 @@ int main(int argc, char** argv) {
             CHECK(y() > 1 && y() < 5 && g_white == 2 && g_bumps == (how == 0) && told(how == 0 ? "hit you" : "missed") == 1);
             CHECK(how != 0 || g_bump == std::ceil(4 * kSpecialKinds[kBerserker].damage));
         }
-        // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both; a hit breaks one off.
+        // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both, and no hit that leaves it alive throws it.
         g_reach = "all";  // The Crawler is not one of the tested.
         CHECK(load(&api, handle) == 0);
         int last = -1;
@@ -1180,7 +1180,8 @@ int main(int argc, char** argv) {
             g_level = level;
             start(0);
             g_restart = again;
-            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x20); put<std::uint8_t>(d + 0x20 + 0x14, 4); put<float>(d + 0x20, 40.0f); put<float>(moby_address(s) + kMobyScale, 1.0f); put<std::uint8_t>(moby_address(s) + kMobyState, 1); }
+            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x20); put<std::uint8_t>(d + 0x20 + 0x14, 4); put<float>(d + 0x20, 40.0f); put<float>(moby_address(s) + kMobyScale, 1.0f); put<std::uint8_t>(moby_address(s) + kMobyState, 1);
+                put<std::uint32_t>(d + kDataReact, d + 0x60); put<float>(d + 0x60 + kReactSmall, 0.1f); put<float>(d + 0x60 + kReactBig, 0.5f); put<std::uint8_t>(d + 0x60 + kReactNoSmall, 0); }
             const int special = how % 2 == 0 ? kBrute : kBerserker;
             const std::string move = special == kBrute ? "charge: " : "dash: ";
             std::uint32_t m = 0;
@@ -1194,6 +1195,10 @@ int main(int argc, char** argv) {
             g_body = (int)((m - kMobys) / kMobyBytes);
             const auto d = get<std::uint32_t>(m + kMobyPvars);
             const auto st = [&] { return (int)get<std::uint8_t>(m + kMobyState); };
+            // Whether the game would have a hit of all its health, that leaves it alive, throw it.
+            const auto thrown = [&] { const auto r = d + 0x60; return get<float>(r + kReactSmall) <= 1 || get<float>(r + kReactBig) <= 1 || get<std::uint8_t>(r + kReactNoSmall) == 0; };
+            const auto as_before = [&] { const auto r = d + 0x60; return get<float>(r + kReactSmall) == 0.1f && get<float>(r + kReactBig) == 0.5f && get<std::uint8_t>(r + kReactNoSmall) == 0; };
+            CHECK(as_before());
             const float hx = get<float>(kHeroAt + kMobyPosition), hy = get<float>(kHeroAt + kMobyPosition + 4), hz = get<float>(kHeroAt + kMobyPosition + 8);
             put<std::uint16_t>(m + kMobyFlags, get<std::uint16_t>(m + kMobyFlags) | kFlagHasBlocks);
             put<std::uint8_t>(m + kMobyState, (std::uint8_t)state);
@@ -1204,19 +1209,21 @@ int main(int argc, char** argv) {
                 if (get<float>(m + kMobyPitch) == 0 && near(get<float>(m + kMobyPosition), hx) == (i > 0) && i < 200 && st() == state) { put<float>(m + kMobyPosition, hx); put<float>(m + kMobyPosition + 4, hy - 12); put<float>(m + kMobyPosition + 8, hz); }
                 frame();
             }
-            CHECK(g_white >= 1 && st() == (kind == 2501 ? 6 : state));
+            CHECK(g_white >= 1 && st() == (kind == 2501 ? 6 : state) && !thrown());
             if (kind == 2502) CHECK(get<float>(d + 0x460) == 0 && get<float>(d + 0x464) == 0);
             if (how >= 2) {
-                // Thrown by a hit.
+                // Thrown all the same, as by one that kills it.
                 put<std::uint8_t>(m + kMobyState, kind == 2501 ? 16 : kind == 2502 ? 9 : 11);
                 put<std::uint8_t>(m + kMobyBehavior, 3);
                 const int was = st();
                 for (int i = 0; i < 60; ++i) frame();
-                CHECK(told((move + "broken off").c_str()) == 1 && g_bumps == 0 && st() == was && (kind == 2502 || get<float>(m + kMobyPitch) == 0));
+                CHECK(told((move + "broken off").c_str()) == 1 && g_bumps == 0 && st() == was && (kind == 2502 || get<float>(m + kMobyPitch) == 0) && as_before());
                 continue;
             }
             for (int i = 0; i < 300 && told("hit you") == 0 && told("missed") == 0; ++i) frame();
             CHECK(told("hit you") == 1 && g_bumps == 1 && get<float>(m + kMobyPosition + 4) > hy + 1 && st() == state);
+            for (int i = 0; i < 60; ++i) frame();
+            CHECK(as_before());
         }
         g_reach = "tested";
         g_untested_copies = 0;

@@ -2,6 +2,24 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.14.2
+
+From glawks's log of 0.14.1 and what they said of it. The changes are from the decompiled code and tested against a
+pretend game only.
+
+Seen in the real game with 0.14.1: seven waves on Tabora and five on Oozla with no crash, no pose to mend and every
+Crawler set up. Two charges ran to their end on Tabora, both missed. All the other moves were broken off, and the
+Intern on Tabora never dashed.
+
+- **Hits no longer stop a charge or a dash**, from its start to its end. They still take health, and one that kills
+  it ends the move.
+- **Quicker, and more of them.** The charge: first after 1 s (was 2.5), 2.5 s between two (was 6), 0.75 s of warning
+  (was 0.9), 22 units a second (was 16). The dash: first after 1 s (was 2), 2.5 s between two (was 4), 0.7 s of
+  jitter (was 1). Both from 4 units off (were 6 and 5), and the wait runs on while a hit throws the enemy.
+- **Crawlers start moves as they circle you too.** They could only in the moment they ran in, mostly over before the
+  first move was due: why Tabora's Intern never dashed.
+- "broken off" in the log now says why.
+
 ## 0.14.1
 
 From glawks's crash report and log of 0.13.2 on Tabora. The fixes are tested against a pretend game only.

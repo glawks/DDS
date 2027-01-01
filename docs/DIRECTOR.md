@@ -232,13 +232,13 @@ One that comes starts an animation of its class afresh (`fresh_pose`), and `mend
 tick (`src/pose.h`): a pose with joints its class has not crashes the game at its next change of animation. Enemies that the
 game has not set up yet (state 0) are not held, except kinds that are set up anew as they come.
 
-The Bodyguard has a move of its own (`kCharge` in `src/charge.h`): when Ratchet is 6 to 16 units off with a clear
-way over safe floor, it rears back for 0.9 s, blinking white, then runs at 16 units a second along the line it
-had 0.2 s before, 4 units past him. It hits once, as hard as its bite, unless he is 1.6 units over it. 6 s
-between two. The game's own code for it runs on meanwhile, so it is hit and animated as ever; the mod only
+The Bodyguard has a move of its own (`kCharge` in `src/charge.h`): when Ratchet is 4 to 16 units off with a clear
+way over safe floor, it rears back for 0.75 s, blinking white, then runs at 22 units a second along the line it
+had 0.2 s before, 4 units past him. It hits once, as hard as its bite, unless he is 1.6 units over it. The
+first comes 1 s after it does, and 2.5 s lie between two: about three in a fight of 12 s. The game's own code for it runs on meanwhile, so it is hit and animated as ever; the mod only
 writes its place, pitch and heading.
-The Intern's (`kDash`) runs on the same code: at 5 to 16 units, up to three hops of 4 units, 55° to one side of him and
-then the other, 1 s jittering on the spot, 0.5 s with two blinks, and a dart at 24 units a second. 4 s between two.
+The Intern's (`kDash`) runs on the same code: at 4 to 16 units, up to three hops of 4 units, 55° to one side of him and
+then the other, 0.7 s jittering on the spot, 0.5 s with two blinks, and a dart at 24 units a second. It waits as long between two.
 
 Only kinds in `kChargers`, each after reading its code; others come without a move. `stance` says when each may start one
 and go on with it:
@@ -246,11 +246,14 @@ and go on with it:
 | Kind | Starts as it | Its own code meanwhile |
 |---|---|---|
 | Swamp Beast (2466) | walks | may bite |
-| Spitting Dune Crawler (2502) | runs in | may spit. It undoes changes of size, so the mod sets that each tick |
+| Spitting Dune Crawler (2502) | circles him or runs in | may spit. It undoes changes of size, so the mod sets that each tick |
 | Chickenbot (2638) | chases | may strike. Not on Jamming array's small planet |
 | Brute (2501) | turns, aims, shoots, steps aside or loads | is kept running (state 6) so that it does not slide, and aims again after |
 
-A hit that throws it ends the move, for all of them.
+From its start to its end no hit throws it out of the move (`brace`): the mod raises the share of health at which the
+game throws that enemy (`HitReaction.small_hit`, `big_hit`, `ignores_small`) and puts the numbers back after. Hits still
+take health, and one that kills it ends the move. Between moves hits throw it as ever, and the wait runs on meanwhile.
+"charge: broken off" in the log says what ended one.
 
 These stack with the level's multipliers. They are the same enemies with other numbers, a glow and a
 health bar. The "hits" column edits damage fields in the enemy's data whose
@@ -299,7 +302,7 @@ II never gets ammo this way. Nothing drops in arena challenges with a clock or c
   the difficulty from before is mostly of the damage taken, ammo and numbers.
 - **Only in tests against a pretend game** (`tests/load_test.cpp`): what 0.11.0 changed (reading the copies'
   data, moved homes, enemies let go of their ground, room to stand, the health bar and the limit on it), and
-  the arena rounds; the Bodyguard's charge and the Intern's dash on anything but Oozla's Swamp Beasts.
+  the arena rounds; the Intern's dash on anything but Oozla's Swamp Beasts, the charge on Maktar, and both as 0.14.2 has them.
 - **Only read in the decompiled code:** every entry of the registry. The log's `wave:` lines are there to
   confirm or correct them.
 - **Open:** random lag spikes were seen with 0.5.1. The cause is not known, and it may not be this mod.

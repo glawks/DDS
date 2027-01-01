@@ -31,10 +31,10 @@ struct Move {
     double down;       // and into the run.
 };
 
-inline constexpr Move kCharge{"charge", 2.5, 6.0, 6.0, 16.0, 0, 0.0, 0.9, 0.2, 4.0, 16.0, 0.15, 2.0, 0.7, 0.5, 0.3};
-inline constexpr Move kDash{"dash", 2.0, 4.0, 5.0, 16.0, 3, 1.0, 0.5, 0.12, 3.0, 24.0, 0.05, 1.6, 0.5, 0.25, 0.35};
+inline constexpr Move kCharge{"charge", 1.0, 2.5, 4.0, 16.0, 0, 0.0, 0.75, 0.2, 4.0, 22.0, 0.1, 2.0, 0.5, 0.5, 0.3};
+inline constexpr Move kDash{"dash", 1.0, 2.5, 4.0, 16.0, 3, 0.7, 0.5, 0.12, 3.0, 24.0, 0.05, 1.6, 0.5, 0.25, 0.35};
 
-inline constexpr double kLookAgain = 0.5;  // When the way was not clear.
+inline constexpr double kLookAgain = 0.25;  // When the way was not clear.
 inline constexpr double kBlink = 0.3;      // From one blink to the next.
 inline constexpr int kHop = 4;             // Units in one hop,
 inline constexpr double kHopSpeed = 20.0;
@@ -117,6 +117,9 @@ public:
     }
 
     void wait() { m_wait = kLookAgain; }
+
+    // A tick thrown by a hit: nothing starts, but the time to the next one runs on.
+    void thrown(double seconds) { m_wait = busy() ? m_wait : m_wait - seconds; }
 
     void start() {
         m_hops = 0;
@@ -212,8 +215,8 @@ inline const Charger* charger(int oclass) {
     return nullptr;
 }
 
-// Whether one doing this may start a move, and whether it may go on with it: not when it is thrown by a hit,
-// dying, on its way in or under the ground.
+// Whether one doing this may start a move, and whether it may go on with it: not when it is thrown by a hit
+// (none throws it once it has started, but one that kills it), dying, on its way in or under the ground.
 struct Stance {
     bool starts = false;
     bool goes = false;
@@ -229,7 +232,8 @@ inline Stance stance(int oclass, int state, int behavior) {
             return {fights && state >= 9 && state != 14, fights};
         }
         case 2502:
-            return {state == 8 && behavior == 0, state >= 6 && state <= 8};  // Runs in; also as it spits.
+            // Circles him or runs in; also as it spits and wanders. It runs in for a moment only.
+            return {state == 7 || (state == 8 && behavior == 0), state >= 6 && state <= 8};
         case 2638:
             return {behavior == 2 && state == 9, behavior == 2 && state >= 8 && state <= 10};  // Chases; hits.
         default:

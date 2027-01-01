@@ -482,7 +482,7 @@ int main() {
         Charge c;
         double t = 0.0;
         const auto until = [&] (Do what, double away) { for (int i = 0; i < 9999; ++i) { t += 1 / 60.0; if (c.step(1 / 60.0, away) == what) return true; } return false; };
-        CHECK(!until(Do::AskWay, 5.0) && !until(Do::AskWay, 17.0) && !c.busy());
+        CHECK(!until(Do::AskWay, kCharge.near - 0.5) && !until(Do::AskWay, kCharge.far + 1.0) && !c.busy());
         c = Charge{};
         t = 0.0;
         CHECK(until(Do::AskWay, 10) && std::fabs(t - kCharge.first) < 0.05);
@@ -511,8 +511,23 @@ int main() {
         CHECK(until(Do::AskWay, 10) && std::fabs(t - kCharge.again) < 0.05);
         c.start();
         c.step(1 / 60.0, 10);
-        c.end();  // Knocked out of it.
+        c.thrown(9.0);  // Not the wait to the next: it is at it.
+        c.end();  // Broken off.
         CHECK(!c.busy() && c.lean() == 0 && !c.lit());
+        // The wait runs on while a hit throws it.
+        for (int i = 0; i < 9999 / 60; ++i) c.thrown(1 / 60.0);
+        t = 0.0;
+        CHECK(until(Do::AskWay, 10) && t < 0.03);
+        // Three in a fight of 12 s, from 8 units off.
+        c = Charge{};
+        int runs = 0;
+        for (int i = 0; i < 12 * 60; ++i) {
+            const Do now = c.step(1 / 60.0, 8);
+            if (now == Do::AskWay) c.start();
+            if (now == Do::Launch) c.launch(8 + kCharge.past);
+            runs += now == Do::Stop;
+        }
+        CHECK(runs == 3);
         // The dash: three hops, a stop to hit it in, two blinks, and off. Close by, no hops.
         for (const bool close : {false, true}) {
             c = Charge(kDash);
@@ -543,7 +558,7 @@ int main() {
         for (const Charger& one : kChargers) CHECK(!stance(one.oclass, 0, 0).goes && (one.runs < 0 || (stance(one.oclass, one.runs, 2).goes && stance(one.oclass, one.after, 2).starts)));
         CHECK(stance(2466, 9, 3).starts && stance(2466, 9, 4).goes && !stance(2466, 9, 4).starts && !stance(2466, 9, 5).goes);
         CHECK(stance(2501, 11, 2).starts && !stance(2501, 14, 2).starts && stance(2501, 14, 2).goes && !stance(2501, 16, 3).goes && !stance(2501, 18, 4).goes);
-        CHECK(stance(2502, 8, 0).starts && !stance(2502, 8, 2).starts && stance(2502, 7, 1).goes && !stance(2502, 9, 0).goes && !stance(2502, 3, 0).goes && !stance(2502, 11, 0).goes);
+        CHECK(stance(2502, 8, 0).starts && stance(2502, 7, 0).starts && !stance(2502, 6, 1).starts && !stance(2502, 8, 2).starts && stance(2502, 7, 1).goes && !stance(2502, 9, 0).goes && !stance(2502, 3, 0).goes && !stance(2502, 11, 0).goes);
         CHECK(stance(2638, 9, 2).starts && !stance(2638, 10, 2).starts && stance(2638, 10, 2).goes && !stance(2638, 11, 3).goes && !stance(2638, 12, 2).goes && !stance(2638, 13, 4).goes);
     }
     // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.

@@ -67,6 +67,7 @@ constexpr float kFlat = 0.7f;        // The least a floor's normal points up.
 constexpr float kEyeHeight = 1.0f;   // Of the lines that look for walls.
 constexpr int kRunMost = 22;         // The most units one charges.
 constexpr float kRunWide = 0.8f;     // Half as wide as it is as it runs,
+constexpr float kNeverThrown = 1e9f; // As many times its health a hit must take to throw it.
 constexpr float kRunHigh = 1.6f;     // and it hits him unless he is this far over it.
 constexpr float kDeepest = 6.0f;     // How far under an enemy its floor may be.
 constexpr float kRoomWide = 1.6f;    // An enemy comes where this much all round it is free,
@@ -273,6 +274,13 @@ struct State {
         float turn = 0.0f;
         std::array<float, kRunMost + 1> floors{};
         bool lit = false;         // Drawn white.
+
+        // How it takes a hit: where that is, 0 when unknown, and what it was before the move.
+        std::uint32_t react = 0;
+        bool braced = false;
+        float small_hit = 0.0f;
+        float big_hit = 0.0f;
+        std::uint8_t no_small = 0;
     };
 
     // The last hit changed in each place of the game's ring.
@@ -1442,6 +1450,7 @@ void make_special(const Reserve& reserve, int kind) {
 
     state().specials.push_back({self.moby, self.oclass, kind, found});
     state().specials.back().charge = Charge(kind == kBerserker ? kDash : kCharge);
+    state().specials.back().react = block_of(self, kDataReact, kReactNoSmall + 1u);
     read_health(state().specials.back());
 }
 
@@ -2668,12 +2677,32 @@ int run_way(const Place& from, float turn, int far, std::array<float, kRunMost +
     return std::min(far, kRunMost);
 }
 
+// During a move no hit throws it, short of one that kills it: the game's own numbers for that, put back after.
+void brace(State::OneSpecial& one, bool on) {
+    if (one.react == 0 || one.braced == on) {
+        return;
+    }
+
+    one.braced = on;
+
+    if (on) {
+        one.small_hit = read<float>(one.react + kReactSmall);
+        one.big_hit = read<float>(one.react + kReactBig);
+        one.no_small = read<std::uint8_t>(one.react + kReactNoSmall);
+    }
+
+    write<float>(one.react + kReactSmall, on ? kNeverThrown : one.small_hit);
+    write<float>(one.react + kReactBig, on ? kNeverThrown : one.big_hit);
+    write<std::uint8_t>(one.react + kReactNoSmall, on ? std::uint8_t{1} : one.no_small);
+}
+
 // The Bodyguard's charge or the Intern's dash: this tick of it. The game's own code goes on meanwhile, so that it is hit and
 // animated as ever; where it is and how it leans are the mod's.
 void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
     Charge& charge = one.charge;
+    const int now = read<std::uint8_t>(one.moby + kMobyState);
     const int behavior = read<std::uint8_t>(one.moby + kMobyBehavior);
-    const Stance can = stance(one.oclass, read<std::uint8_t>(one.moby + kMobyState), behavior);
+    const Stance can = stance(one.oclass, now, behavior);
     // Kept in the state it runs in, or let out of it.
     const auto keep = [&](bool running) {
         const bool runs = read<std::uint8_t>(one.moby + kMobyState) == how.runs;
@@ -2706,9 +2735,19 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
                 write<float>(one.moby + kMobyPitch, 0.0f);
             }
 
-            state().mod->info(std::string(charge.move().name) + ": broken off");
+            char text[120];
+            std::snprintf(
+                text, sizeof text, "%s: broken off (%s, state %d/%d)", charge.move().name,
+                hero_health() <= 0                          ? "you died"
+                : one.full > 0.0 && one.health <= 0.0 ? "it died"
+                                                            : "it does something else",
+                now, behavior
+            );
+            state().mod->info(text);
         }
 
+        charge.thrown(1.0 / state().disc->ticks_per_second);
+        brace(one, false);
         paint(false);
         return;
     }
@@ -2721,6 +2760,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
 
     switch (next) {
     case Charge::Do::Nothing:
+        brace(one, false);
         paint(false);
         return;
     case Charge::Do::AskWay:
@@ -2817,6 +2857,7 @@ void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
         }
     }
 
+    brace(one, true);
     paint(charge.lit());
     // Before it gets its breath back.
     keep(charge.phase() != Charge::Phase::Recover);
@@ -3679,4 +3720,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.14.1", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.14.2", dds::load)
