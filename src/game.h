@@ -73,6 +73,7 @@ inline constexpr std::uint32_t kMobyInView = 0x31u;     // u8: drawn last frame.
 inline constexpr std::uint32_t kMobyFlags = 0x34u;      // u16:
 inline constexpr std::uint16_t kFlagHidden = 0x1u;      // not drawn,
 inline constexpr std::uint16_t kFlagNoUpdate = 0x2u;    // left out of the game's list to run,
+inline constexpr std::uint16_t kFlagOtherPart = 0x80u;  // in a part of the level that is not loaded, so not drawn,
 inline constexpr std::uint16_t kFlagsWaiting = 0x81u;   // hidden in a drop ship or water (OpenRAC Commando),
 inline constexpr std::uint16_t kFlagNoAnim = 0x40u;     // its animation stands still,
 inline constexpr std::uint16_t kFlagOwnAxes = 0x100u;   // its code sets kMobyAxes, its turns are not used,

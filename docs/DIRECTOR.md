@@ -145,6 +145,9 @@ No OpenRAC call known to us makes a live enemy in the middle of a level. The way
 1. As the level loads (or the player respawns), the mod makes up to two spare copies of each enemy
    that can be copied and held, 48 at most. 16 of them are made before the extras, which would fill a crowded level. Extras stay
    within the number of copies tested for that enemy; the spares, which do not run, may be one more.
+   Tabora, Dobbo and Todano have up to three parts with the ground of only one loaded, and OpenRAC copies an enemy only on ground. So
+   one with none under it is moved to where Ratchet starts (or to an enemy of his part) for the moment of the copy (`Borrowed`), and
+   the copy loses the flag that hides the enemies of the other parts. Simulated only; the log says "made where there is ground".
 2. It holds them out of the game: not run, not drawn, no collision, not a target, and 2000 units away, so
    that a squad that picks its member nearest to Ratchet does not pick one that never moves.
 3. For a wave it picks held enemies whose original stands near the player (see the registry below) and at

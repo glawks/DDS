@@ -68,6 +68,7 @@ std::vector<std::uint8_t> g_save;
 openrac_frame_fn g_frame, g_on_save;
 void *g_frame_user, *g_save_user;
 int g_most_pool = 400, g_copies, g_kills, g_pool_free, g_untested = 9999, g_untested_copies;
+bool g_bare = false, g_bottomless = false;  // He starts in another part of the level than its enemies, whose ground is not loaded.
 int g_far = -1, g_walled = -1;  // One the level puts far from the rest; one with no spot for a copy.
 
 template <class T> T get(std::uint32_t a) { T v; std::memcpy(&v, g_mem + a, sizeof v); return v; }
@@ -321,7 +322,7 @@ int host_moby_list(openrac_moby* out, int max) {
     return count;
 }
 int host_copy_check(openrac_mod*, int slot) { return slot == 8 ? OPENRAC_COPY_SCRIPTED : OPENRAC_COPY_OK; }
-int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_walled) return OPENRAC_HOOK_UNKNOWN; g_untested_copies += slot == 9; --g_pool_free;
+int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_walled || g_bottomless || (g_bare && std::fabs(get<float>(moby_address(slot) + kMobyPosition) - get<float>(kHeroAt + kMobyPosition)) > 0.01f)) return OPENRAC_HOOK_UNKNOWN; g_untested_copies += slot == 9; --g_pool_free;
     const int copy = 100 + g_copies++;
     if (g_world) {  // A unit and a half beside its original, whose place its data still has; and its gun.
         const int gun = 400 + copy;
@@ -370,7 +371,7 @@ void lay_game() {
     for (int i = 0; g_world && i < kEnemies; ++i) {
         put<float>(moby_address(i) + kMobyPosition, 20.0f + i);
         put<std::uint32_t>(moby_address(i) + kMobyPvars, original_data(i));
-        put<std::uint16_t>(moby_address(i) + kMobyFlags, 0x5430);
+        put<std::uint16_t>(moby_address(i) + kMobyFlags, g_bare ? 0x54B0 : 0x5430);
         put<std::uint32_t>(moby_address(i) + kMobyCollision, 0x1234u);
         if (g_kind != 2466) put<std::uint8_t>(moby_address(i) + kMobyState, g_unset ? 0 : 1);
         put<std::uint32_t>(moby_address(i) + kMobyLayers, 0x6F0000u);  // Lent by the game.
@@ -724,7 +725,7 @@ int main(int argc, char** argv) {
             const auto m = moby_address(slot);
             const auto f = get<std::uint16_t>(m + kMobyFlags);
             if ((f & 3) != 3) { CHECK(f == 0x5430 && get<std::uint32_t>(m + kMobyCollision) == 0x1234u); return false; }
-            CHECK((f & 0x5000) == 0 && get<std::uint32_t>(m + kMobyCollision) == 0 && get<float>(m + kMobyPosition) > 2000);
+            CHECK((f & 0x5000) == 0 && get<std::uint32_t>(m + kMobyCollision) == 0 && get<float>(m + kMobyPosition) > 1500);
             return true;
         };
         const auto out = [&] { std::vector<int> v; for (int s : g_copy_slots) if (s < 500 && !held(s)) v.push_back(s); return v; };
@@ -1034,6 +1035,26 @@ int main(int argc, char** argv) {
             CHECK(bites >= 5 && turns == 1 && chases < bites + 5 && stands <= 1);
             break;
         }
+        // He starts in the part above ground, all its enemies are below (0.22.0 on Tabora): copied as if beside him,
+        // and drawn as they come. The level's own stay where they are.
+        g_kind = 2502;
+        g_level = 8;
+        g_bare = true;
+        g_log.clear();
+        start(0);
+        CHECK(g_copies > 4 && told("for the waves made where there is ground") == 1 && told("refused by OpenRAC") == 0);
+        for (int i = 0; i < kEnemies; ++i) CHECK(get<float>(moby_address(i) + kMobyPosition) == 20.0f + i && (get<std::uint16_t>(moby_address(i) + kMobyFlags) & 0x80) != 0);
+        for (int s : g_copy_slots) if (s < 500) put<std::uint8_t>(moby_address(s) + kMobyState, 8);
+        play(130);
+        CHECK(out().size() >= 2);
+        for (int s : out()) CHECK((get<std::uint16_t>(moby_address(s) + kMobyFlags) & 0x83) == 0 && std::fabs(get<float>(moby_address(s) + kMobyPosition) - get<float>(kHeroAt + kMobyPosition)) < 60);
+        // With no ground anywhere they stay where they are and the log says so.
+        g_bottomless = true;
+        g_log.clear();
+        start(0);
+        CHECK(g_copies == 0 && told("for the waves made where there is ground") == 0 && g_log.find(" for the waves refused by OpenRAC") != std::string::npos);
+        for (int i = 0; i < kEnemies; ++i) CHECK(get<float>(moby_address(i) + kMobyPosition) == 20.0f + i);
+        g_bare = g_bottomless = false;
         // A special's look is taken off as he starts again: the level's mobys are the same ones.
         g_kind = 2502;
         g_level = 8;

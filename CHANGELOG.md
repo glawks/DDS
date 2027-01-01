@@ -2,6 +2,17 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.24.0
+
+From a log of 0.22.0 on Tabora. The cause is from that log, OpenRAC's source and the decompiled code; the fix is tested against a
+pretend game only.
+
+- **Waves above ground on Tabora.** The level has parts with the ground of only one loaded. The enemies that can be copied belong to the
+  underground part, and OpenRAC copies an enemy only on ground. So when you started above ground (a continue point, a death), all
+  120 tries failed and no enemy was held for the whole visit. An enemy with no ground under it is now copied as if it stood where you start.
+  Dobbo and Todano are built from parts too, so this may help there.
+- Such a copy no longer keeps the mark that hides the enemies of the other parts. It may be what made some Crawlers invisible in 0.13.2.
+
 ## 0.23.0
 
 From a crash report and play of 0.22.0. The fixes are tested against a pretend game only.

@@ -997,6 +997,8 @@ bool still_there(std::uint32_t moby, int oclass) {
 // Where held enemies wait: this far along x from their places. Out of the level, or one squad's
 // attacker, which is its member nearest to Ratchet, could be one that never moves.
 constexpr float kParked = 2000.0f;
+// Times a level's load looks for ground to copy an enemy on that has none under it.
+constexpr int kBorrowTries = 200;
 constexpr float kPutThere = 20.0f;
 
 // Adds an enemy to those watched, in the place of one that is gone when there is no more room.
@@ -1556,6 +1558,50 @@ bool can_hold(int slot, const Parts& parts) {
            && (read<std::uint16_t>(moby + kMobyFlags) & kFlagNoUpdate) == 0 && parts.of(slot, slots);
 }
 
+// Moves an enemy and its parts for as long as this lives. Tabora, Dobbo and Todano have up to three parts with the
+// ground of one loaded, and where there is no ground OpenRAC makes no copy: as he started in Tabora's second part
+// all 120 tries failed (0.22.0). So such an enemy is copied as if it stood where there is some.
+class Borrowed {
+public:
+    Borrowed(const std::vector<int>& slots, const Place& to) {
+        const Place from = place_of(moby_at(slots.front()));
+        const float moved[3] = {to.x - from.x, to.y - from.y, to.z - from.z};
+
+        for (const int slot : slots) {
+            One& one = m_all.emplace_back();
+            one.moby = moby_at(slot);
+
+            for (std::uint32_t i = 0; i < 3u; ++i) {
+                one.sphere[i] = read<float>(one.moby + kMobySphere + 4u * i);
+                one.place[i] = read<float>(one.moby + kMobyPosition + 4u * i);
+                write<float>(one.moby + kMobySphere + 4u * i, one.sphere[i] + moved[i] * kSphereUnits);
+                write<float>(one.moby + kMobyPosition + 4u * i, one.place[i] + moved[i]);
+            }
+        }
+    }
+
+    ~Borrowed() {
+        for (const One& one : m_all) {
+            for (std::uint32_t i = 0; i < 3u; ++i) {
+                write<float>(one.moby + kMobySphere + 4u * i, one.sphere[i]);
+                write<float>(one.moby + kMobyPosition + 4u * i, one.place[i]);
+            }
+        }
+    }
+
+    Borrowed(const Borrowed&) = delete;
+    Borrowed& operator=(const Borrowed&) = delete;
+
+private:
+    struct One {
+        std::uint32_t moby;
+        float sphere[3];
+        float place[3];
+    };
+
+    std::vector<One> m_all;
+};
+
 // What keeps an enemy to its own ground, by its class and the numbers in its data.
 int ground_keeper(const Reserve::Piece& self) {
     const auto data = read<std::uint32_t>(self.moby + kMobyPvars);
@@ -1610,7 +1656,9 @@ void keep_reserves(const std::vector<Copy>& copies) {
         for (const int part : slots) {
             const std::uint32_t at = moby_at(part);
             reserve.pieces.push_back(
-                {at, moby_class(at), parts.bytes(at), read<std::uint16_t>(at + kMobyFlags),
+                {at, moby_class(at), parts.bytes(at),
+                 // It comes to where he is, which is loaded, wherever its original stands.
+                 static_cast<std::uint16_t>(read<std::uint16_t>(at + kMobyFlags) & ~kFlagOtherPart),
                  read<std::uint32_t>(at + kMobyCollision)}
             );
         }
@@ -1939,6 +1987,10 @@ void set_enemy_count(int level) {
     std::vector<Copy> copies;
     std::vector<bool> holds;
     int refused = 0;
+    std::vector<Place> grounds;  // Where there may be ground, when an original has none under it: where he is,
+    std::size_t ground = 0;      // and his part's enemies. The one in use,
+    int borrowed = 0;            // and the copies made there.
+    int tries = kBorrowTries;
     int unheld = 0;
     int asleep = 0;
     int unfit = 0;
@@ -1962,6 +2014,42 @@ void set_enemy_count(int level) {
         }
 
     };
+    const auto copy_elsewhere = [&](const Enemy& enemy, int index) {
+        if (grounds.empty()) {
+            if (const std::uint32_t him = hero_moby(); in_ram(him, kMobyBytes)) {
+                grounds.push_back(place_of(him));
+            }
+
+            for (const openrac_moby& moby : placed) {
+                if ((read<std::uint16_t>(moby_at(moby.slot) + kMobyFlags) & kFlagOtherPart) == 0) {
+                    grounds.push_back({moby.position[0], moby.position[1], moby.position[2]});
+                }
+            }
+        }
+
+        std::vector<int> slots;
+
+        if (!Parts(mobys).of(enemy.slot, slots)) {
+            return OPENRAC_HOOK_UNKNOWN;
+        }
+
+        slots.insert(slots.begin(), enemy.slot);
+
+        // One that worked is kept, the others are not tried again.
+        for (; ground < grounds.size() && tries > 0; ++ground) {
+            const Borrowed there(slots, grounds[ground]);
+            const int copy = api.moby_copy(handle, enemy.slot, index);
+
+            if (copy >= 0) {
+                ++borrowed;
+                return copy;
+            }
+
+            --tries;
+        }
+
+        return OPENRAC_HOOK_UNKNOWN;
+    };
     // Up to `most` of them in all, spread over the level.
     const auto make_reserves = [&](int most) {
         const auto wanted = static_cast<std::size_t>(std::count(holds.begin(), holds.end(), true));
@@ -1978,7 +2066,11 @@ void set_enemy_count(int level) {
                     continue;
                 }
 
-                const int copy = api.moby_copy(handle, enemies[i].slot, got[i]);
+                int copy = api.moby_copy(handle, enemies[i].slot, got[i]);
+
+                if (copy < 0) {
+                    copy = copy_elsewhere(enemies[i], got[i]);
+                }
 
                 if (copy >= 0) {
                     copies.push_back({copy, moby_at(enemies[i].slot), enemies[i].home});
@@ -2128,6 +2220,12 @@ void set_enemy_count(int level) {
     );
     openrac_moby_pool pool{};
     pool.size = sizeof pool;
+
+    if (borrowed > 0) {
+        state().mod->info(
+            "copies: " + std::to_string(borrowed) + " for the waves made where there is ground, their own has none loaded"
+        );
+    }
 
     if (refused > 0 || !pool_has_room()) {
         api.moby_pool_status(handle, &pool);
@@ -4853,4 +4951,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.23.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.24.0", dds::load)
