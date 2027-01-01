@@ -33,6 +33,7 @@
 #include "health_bar.h"
 #include "reinforcements.h"
 #include "relief.h"
+#include "trails.h"
 
 namespace dds {
 namespace {
@@ -74,6 +75,7 @@ constexpr int kRouteMost = 32;       // Points on a flight.
 constexpr float kMapUp = 12.0f;      // The map looks this far up and down.
 constexpr double kMapSeconds = 10.0;  // It is kept this long, as crates go and doors open, or until he is
 constexpr float kMapMoved = 4.0f;    // this far from its middle.
+constexpr double kTrailSeconds = 120.0;  // Between lines in the log on the trail.
 constexpr float kTurnsTick = 0.3f;   // How fast one that flees turns: radians a tick.
 constexpr float kNeverThrown = 1e9f; // As many times its health a hit must take to throw it.
 constexpr float kRunHigh = 1.6f;     // and it hits him unless he is this far over it.
@@ -265,6 +267,19 @@ struct State {
     double map_worst = 0.0;        // Milliseconds of its slowest tick,
     double map_told = 0.0;         // and the most the log has.
     Flights flights;
+
+    // Where he has walked in this level, for as long as the game runs.
+    bool navigation = true;
+    Trails trails;
+    int trail_level = -1;
+    int trail_wait = 0;            // Ticks until the next look for the floor under him.
+    std::array<int, 256> off_foot{};  // Ticks in each of his states in which no trail is kept,
+    int on_trail = 0;              // in those in which one is,
+    int off_floor = 0;             // of those not on the level's floor,
+    int trail_breaks = 0;          // points with no clear way from the last,
+    int trail_ticks = 0;           // ticks until the log has it again,
+    int trail_told = 0;            // and how many points it had then.
+    double trail_worst = 0.0;      // Milliseconds of its slowest tick.
 
     bool told_none = false;  // The log has why the wave now due does not come.
     int spot_try = 0;        // Of kSpotTries, for the enemy to come next.
@@ -1622,6 +1637,62 @@ void check_calls() {
     }
 }
 
+// How the trail of this level stands: points, links, and why it is not more.
+void tell_trail() {
+    auto& s = state();
+    std::string states;
+
+    for (int n = 0; n < 4; ++n) {
+        const auto most = std::max_element(s.off_foot.begin(), s.off_foot.end());
+
+        if (*most < ticks(0.5)) {
+            break;
+        }
+
+        char one[40];
+        std::snprintf(one, sizeof one, "%s0x%02X %.0f s", n > 0 ? ", " : "", static_cast<unsigned>(most - s.off_foot.begin()),
+                      *most / static_cast<double>(s.disc->ticks_per_second));
+        states += one;
+        *most = 0;
+    }
+
+    char text[300];
+    std::snprintf(
+        text, sizeof text, "nav: trail of %d points, %d links in level %d (%d breaks; on foot %.0f s, %.0f s of it not on the "
+        "level's floor; the slowest tick %.2f ms; most in other states: %s)",
+        s.trails.points(), s.trails.links(), s.trail_level, s.trail_breaks,
+        s.on_trail / static_cast<double>(s.disc->ticks_per_second),
+        s.off_floor / static_cast<double>(s.disc->ticks_per_second), s.trail_worst, states.empty() ? "none" : states.c_str()
+    );
+    s.mod->info(text);
+    s.off_foot = {};
+    s.on_trail = s.off_floor = s.trail_breaks = 0;
+    s.trail_told = s.trails.points();
+    s.trail_worst = 0.0;
+    s.trail_ticks = ticks(kTrailSeconds);
+}
+
+// A level loads, or he starts again in the same one: that keeps its trail.
+void begin_trail(int level) {
+    auto& s = state();
+
+    if (s.trail_level >= 0 && s.trails.points() != s.trail_told) {
+        tell_trail();
+    }
+
+    if (level != s.trail_level) {
+        s.trails.clear();
+        s.trail_level = level;
+        s.trail_told = 0;
+        s.trail_worst = 0.0;
+        s.off_foot = {};
+        s.on_trail = s.off_floor = s.trail_breaks = 0;
+    }
+
+    s.trails.part();
+    s.trail_ticks = ticks(kTrailSeconds);
+}
+
 void set_enemy_count(int level) {
     const openrac_api& api = state().mod->api();
     openrac_mod* handle = state().mod->handle();
@@ -1641,6 +1712,7 @@ void set_enemy_count(int level) {
     state().mapping = false;
     state().map_wait = 0;
     state().map_told = 0.0;
+    begin_trail(level);
     state().bar = HealthBar{};
     state().barred = 0;
     state().next_special = -1;
@@ -2860,7 +2932,7 @@ bool plan_flight(State::OneSpecial& one, const Place& here, const Place& hero, f
 void update_map(const Place& hero) {
     const auto& specials = state().specials;
 
-    if (std::none_of(specials.begin(), specials.end(), [](const State::OneSpecial& one) {
+    if (!state().navigation || std::none_of(specials.begin(), specials.end(), [](const State::OneSpecial& one) {
             return one.kind == kCourier && charger(one.oclass) != nullptr
                    && (read<std::uint16_t>(one.moby + kMobyFlags) & kFlagOwnAxes) == 0;
         })) {
@@ -2935,6 +3007,112 @@ void update_map(const Place& hero) {
         );
         state().mod->info(text);
     }
+}
+
+// Whether one can walk straight from one place to another, where look_for_run looked: a wall or bad ground in
+// the way is one thing, no floor another, as levels may load in parts.
+enum class Stretch { Clear, Shut, NoFloor };
+
+Stretch stretch(const MapPoint& from, const MapPoint& to) {
+    const float far = Trails::flat(from, to);
+    const int steps = std::max(1, static_cast<int>(std::ceil(far)));
+    const float turn = std::atan2(to.y - from.y, to.x - from.x);
+    const float ahead[2] = {std::cos(turn), std::sin(turn)};
+    const float each = far / static_cast<float>(steps);
+    Place last{from.x, from.y, from.z};
+    int surface = -1;
+
+    if (!floor_at(last, kStepHeight, surface)) {
+        return Stretch::NoFloor;
+    }
+
+    for (int i = 0; i < steps; ++i) {
+        Place next{last.x + each * ahead[0], last.y + each * ahead[1], last.z};
+        int kind = -1;
+
+        if (!floor_at(next, kStepHeight, kind)) {
+            return Stretch::NoFloor;
+        }
+
+        if (!safe_ground(kind)) {
+            return Stretch::Shut;
+        }
+
+        for (const float side : {-kFleeWide, kFleeWide}) {
+            const float a[3] = {last.x - side * ahead[1], last.y + side * ahead[0], last.z + kEyeHeight};
+            const float b[3] = {next.x - side * ahead[1], next.y + side * ahead[0], next.z + kEyeHeight};
+            float along = 0.0f;
+
+            if (first_on_line(state().ground.data(), state().solids, a, b, along) != nullptr) {
+                return Stretch::Shut;
+            }
+        }
+
+        last = next;
+    }
+
+    return std::fabs(last.z - to.z) < kStepHeight ? Stretch::Clear : Stretch::NoFloor;
+}
+
+// Each tick: his trail grows as he walks over the level's floor on his own feet. By OpenRAC's word for what
+// he does (hero_pose); without that, none is kept.
+void update_trail(const Place& hero) {
+    auto& s = state();
+    openrac_pose pose{};
+    pose.size = sizeof pose;
+
+    if (!s.navigation || s.dead || moby_class(hero_moby()) == kClankHeroClass || !s.mod->hero_pose(pose)) {
+        s.trails.part();
+        return;
+    }
+
+    if (--s.trail_ticks <= 0) {
+        s.trail_ticks = ticks(kTrailSeconds);
+
+        if (s.trails.points() != s.trail_told || s.trails.points() == 0) {
+            tell_trail();
+        }
+    }
+
+    if (!on_foot(pose.state)) {
+        ++s.off_foot[static_cast<std::size_t>(pose.state & 0xFF)];
+        return;
+    }
+
+    ++s.on_trail;
+    const MapPoint here{hero.x, hero.y, hero.z};
+    const int last = s.trails.last();
+
+    if (last >= 0 && Trails::flat(s.trails.point(last).at, here) < kTrailStep
+        && std::fabs(s.trails.point(last).at.z - here.z) < kTrailLevel) {
+        return;
+    }
+
+    // Not each tick while he stands on no floor of the level, such as a lift.
+    if (s.trail_wait > 0) {
+        --s.trail_wait;
+        ++s.off_floor;
+        return;
+    }
+
+    const auto since = std::chrono::steady_clock::now();
+    const float back = last >= 0 ? std::min(Trails::flat(s.trails.point(last).at, here), kTrailGap) : 0.0f;
+    look_for_run(hero, back + 3.0f);
+    Place floor = hero;
+    int surface = -1;
+
+    if (!floor_at(floor, kStepHeight, surface) || std::fabs(floor.z - hero.z) > kTrailTold || !safe_ground(surface)) {
+        s.trail_wait = ticks(0.1);
+        ++s.off_floor;
+        return;
+    }
+
+    s.trail_breaks += s.trails.walk({floor.x, floor.y, floor.z}, [](const MapPoint& from, const MapPoint& to) {
+        return stretch(from, to) == Stretch::Clear;
+    }) == Trails::Step::Broke;
+    s.trail_worst = std::max(
+        s.trail_worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count()
+    );
 }
 
 // The Bodyguard's charge, the Intern's dash or the Vendor's flight: this tick of it. The game's own code goes on meanwhile, so that it is hit and
@@ -3479,6 +3657,7 @@ void update_waves() {
     }
 
     const Place hero = place_of(moby);
+    update_trail(hero);
     update_map(hero);
     update_charges(hero);
     hunt_sent(hero);
@@ -3803,6 +3982,7 @@ void read_settings() {
     state().arenas = mod.setting<bool>("arenas");
     state().special_on = mod.setting<bool>("specials");
     state().drops = mod.setting<bool>("drops");
+    state().navigation = mod.setting<bool>("navigation");
     state().all_enemies = mod.setting<std::string>("enemy_reach") == "all";
     state().director.configure(s);
     const std::string rank = mod.setting<std::string>("rank");
@@ -4000,4 +4180,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.16.0", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.17.0", dds::load)

@@ -4,7 +4,7 @@ An OpenRAC mod for Ratchet & Clank 2: Going Commando / Locked and Loaded (USA v1
 PAL). The game follows how you play: fight well and it gets harder, struggle and it eases off.
 Needs an OpenRAC with mod interface 1.27 or later.
 
-**0.16.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
+**0.17.0 is a test version.** Extra enemies, leaving enemies out, ranks, holding a difficulty, waves, special
 enemies and ammo drops are seen working in the real game. The health bar too, and
 enemies that come for you from outside their ground. Enemy health and gun strength worked only in tests before
 0.11.3. They and the special enemies' toughness are seen working with the Lancer, and nanotech drops too. The
@@ -98,6 +98,17 @@ once, from anywhere in the level if nobody near can come, and says on screen whe
 each kind, why a wave that is due does not come, and
 each change of pace. The pacing is at
 the top of `src/pacer.cpp`, the distances at the top of `src/mod.cpp`.
+
+## Smarter navigation
+
+On by default, in the mod's settings. With it, the Runaway Vendor flees by a map of the floor round you, and the mod
+remembers where you have walked in the level: a point every two units, for as long as the game runs. Nothing is done
+with that trail yet. Off: no map, no trail, and the Vendor runs straight away from you as in 0.15.0. Turn it off if
+the game stutters or enemies move oddly, and say so.
+
+The trail needs OpenRAC to say what Ratchet does (`hero_pose`). Only his steps on his own feet on the level's own
+floor count: no jumps, lifts, rails, swings or swimming, and not Clank. Jumps are bridged only where the floor under them can be walked.
+The log's line "nav: trail of ..." says what it got.
 
 ## Special enemies
 

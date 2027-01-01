@@ -104,8 +104,8 @@ int host_hook(openrac_mod*, const char* id, const char* signature, void* replace
 std::string g_log;
 void host_log(openrac_mod*, int, const char* t) { std::printf("  %s\n", t); g_log += t; g_log += "\n"; }
 void host_fail(openrac_mod*, const char* t) { g_failed = t; }
-bool g_drops_on, g_specials_on;
-int s_bool(openrac_mod*, const char* k) { return !std::strcmp(k, "drops") ? g_drops_on : !std::strcmp(k, "specials") ? g_specials_on : 1; }
+bool g_drops_on, g_specials_on, g_navigation = true;
+int s_bool(openrac_mod*, const char* k) { return !std::strcmp(k, "drops") ? g_drops_on : !std::strcmp(k, "specials") ? g_specials_on : !std::strcmp(k, "navigation") ? g_navigation : 1; }
 std::int64_t s_int(openrac_mod*, const char*) { return 0; }
 double s_float(openrac_mod*, const char*) { return 1.0; }
 const char* s_string(openrac_mod*, const char* key) {
@@ -342,6 +342,9 @@ int host_copy(openrac_mod*, int slot, int) { CHECK(slot != 8); if (slot == g_wal
     return copy;
 }
 int host_kill(openrac_mod*, int slot) { CHECK(slot != 8); if (g_world && slot >= 100) put<std::uint8_t>(moby_address(slot) + kMobyState, 0xFD); g_killed.push_back(slot); g_kills += slot < kEnemies; return OPENRAC_HOOK_OK; }
+// What he does, in the game's own numbers; -1 for a port that does not say.
+int g_hero_state = 0;
+int host_pose(openrac_pose* p) { CHECK(p->size == sizeof *p); if (g_hero_state < 0) return OPENRAC_HOOK_UNKNOWN; p->state = g_hero_state; return OPENRAC_HOOK_OK; }
 int host_pool(openrac_mod*, openrac_moby_pool* p) { p->free = g_pool_free; return OPENRAC_HOOK_OK; }
 int host_raise(openrac_mod*, int n) { return n; }
 
@@ -486,6 +489,7 @@ int main(int argc, char** argv) {
     api.moby_material = host_paint;
     api.moby_hit = host_hit;
     api.moby_slot_of = host_slot_of;
+    api.hero_pose = host_pose;
     auto* handle = (openrac_mod*)&info;
 
     api.version = "jp";
@@ -1212,6 +1216,47 @@ int main(int argc, char** argv) {
             g_wall = g_shore = g_wall_to = 1e9f;
         }
         CHECK(round > 0);
+        // His trail: kept as he walks on the level's floor, not in the air, on a lift, as Clank, for a port that does not
+        // say what he does, or with the navigation off; and the Vendor goes without the map then.
+        const auto walk_by = [&] (float to, float height) {
+            for (float a = 0; a < to; a += 0.1f) { put<float>(kHeroAt + kMobyPosition, a); put<float>(kHeroAt + kMobyPosition + 8, height); frame(); }
+        };
+        const auto trail = [&] {  // As the log has it after the time between two lines.
+            g_log.clear();
+            play(125);
+            const auto at = g_log.find("nav: trail of ");
+            return at == std::string::npos ? -1 : std::atoi(g_log.c_str() + at + 14);
+        };
+        for (int how = 0; how < 6; ++how) {
+            g_waves = "normal";
+            g_navigation = how != 5;
+            g_hero_state = how == 1 ? 0x07 : how == 4 ? -1 : 2;
+            start(-10000);  // No waves come.
+            const auto was = std::exchange(g_restart, nullptr);
+            if (how == 3) put<std::uint16_t>(kHeroAt + kMobyClass, kClankHeroClass);
+            walk_by(30, how == 2 ? 1.0f : 0.0f);
+            const int points = trail();
+            CHECK(how == 0 ? points >= 14 && points <= 17 && told("(0 breaks") == 1 : points == (how == 1 ? 0 : how == 2 ? 1 : -1));
+            CHECK(told("0x07 1") == (how == 1));
+            if (how == 0) {
+                // Kept as he starts again in the level, and gone in another.
+                hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(0, 1);
+                walk_by(30, 0);
+                walk_by(4, 0);
+                put<float>(kHeroAt + kMobyPosition + 4, 9.0f);
+                walk_by(4, 0);
+                put<float>(kHeroAt + kMobyPosition + 4, 0.0f);
+                CHECK(trail() > points && trail() == -1);
+                g_level = 8;
+                hook<std::int32_t (*)(std::int32_t, std::int32_t)>("rac2.level.load")(1, 0);
+                CHECK(trail() == 1);
+                g_level = 1;
+            }
+            g_restart = was;
+        }
+        g_navigation = true;
+        g_hero_state = 0;
+        put<float>(kHeroAt + kMobyPosition, 0.0f);
         // The other kinds that have the moves: Brute, Crawler, Chickenbot. Each makes both, and no hit that leaves it alive throws it.
         g_reach = "all";  // The Crawler is not one of the tested.
         CHECK(load(&api, handle) == 0);

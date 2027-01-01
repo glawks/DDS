@@ -39,6 +39,7 @@ Everything else reads one or both of them.
 | `src/engaged.h` | Which enemies are in a fight with the player | No |
 | `src/ground.h` | Lines against collision triangles | No |
 | `src/floor_map.h` | A map of the floor round the player, and the way the Vendor flees over it | No |
+| `src/trails.h` | Where the player has walked in the level: points and links | No |
 | `src/reinforcements.h` | Which enemies can be sent, how far, and how they did | No |
 | `src/relief.h` | Drop rates, and the special enemies' numbers | No |
 | `src/ranks.h` | The rank names shown to the player | No |

@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Where Ratchet has walked in a level: points about two units apart, and which of them lead straight to each
+// other. What he walked can be walked, so they reach past the map of the floor (floor_map.h). Only places
+// and links, to be kept between visits. No game memory here, so it can be tested alone.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "floor_map.h"
+
+namespace dds {
+
+inline constexpr int kTrailMost = 2048;      // Points kept in a level,
+inline constexpr int kTrailLinks = 6;        // and straight ways on from each.
+inline constexpr float kTrailStep = 2.0f;    // From one point to the next,
+inline constexpr float kTrailMerge = 1.5f;   // and no second one this near another,
+inline constexpr float kTrailLevel = 1.8f;   // or this much over or under it.
+inline constexpr float kTrailGap = 12.0f;    // Over a jump or the like: linked if it can be walked and is no longer.
+inline constexpr float kTrailTold = 0.75f;   // His place is on the floor when it is this near it.
+
+// Ratchet's own states (hero_state.h in rac2-decomp) in which he is on his feet: stands, walks, crouches,
+// swings or throws on the ground. In any other, and in one not known, no trail is kept.
+inline bool on_foot(int state) {
+    return (state >= 0x00 && state <= 0x04) || state == 0x13 || state == 0x15 || (state >= 0x1D && state <= 0x20)
+           || state == 0x22 || state == 0x3C || state == 0x3D;
+}
+
+struct TrailPoint {
+    MapPoint at;
+    std::uint32_t used = 0;  // When he was last here, for which goes first; 0 for a free place.
+    std::array<std::int16_t, kTrailLinks> links{-1, -1, -1, -1, -1, -1};
+};
+
+class Trails {
+public:
+    enum class Step { None, Went, Broke };  // Nothing new; a point more or come to again; the same with no way from the last.
+
+    int points() const { return m_count; }
+    int links() const { return m_links; }
+    int last() const { return m_last; }
+    const TrailPoint& point(int i) const { return m_points[static_cast<std::size_t>(i)]; }
+    int size() const { return static_cast<int>(m_points.size()); }  // Places, free ones too.
+
+    void clear() {
+        m_points.clear();
+        m_points.reserve(kTrailMost);
+        m_count = m_links = 0;
+        m_last = -1;
+        m_clock = 0;
+    }
+
+    // What comes next does not lead on from the last point.
+    void part() { m_last = -1; }
+
+    // He stands on his feet on the floor here. `clear(from, to)`: whether one can walk straight between.
+    template <class Clear>
+    Step walk(const MapPoint& here, Clear clear) {
+        if (m_last >= 0 && flat(point(m_last).at, here) < kTrailStep
+            && std::fabs(point(m_last).at.z - here.z) < kTrailLevel) {
+            return Step::None;
+        }
+
+        const int from = m_last;
+        int to = nearest(here, kTrailMerge, kTrailLevel);
+
+        if (to < 0) {
+            to = add(here, from);
+        }
+
+        m_points[static_cast<std::size_t>(to)].used = ++m_clock;
+        m_last = to;
+
+        if (from < 0 || from == to) {
+            return Step::Went;
+        }
+
+        if (linked(from, to)) {
+            return Step::Went;
+        }
+
+        if (flat(point(from).at, point(to).at) > kTrailGap || !clear(point(from).at, point(to).at)
+            || !link(from, to)) {
+            return Step::Broke;
+        }
+
+        return Step::Went;
+    }
+
+    // The point nearest to a place, no farther than `reach`, and `up` over or under it; -1 for none.
+    int nearest(const MapPoint& at, float reach, float up) const {
+        int best = -1;
+        float least = reach;
+
+        for (int i = 0; i < size(); ++i) {
+            const TrailPoint& one = point(i);
+
+            if (one.used != 0 && std::fabs(one.at.z - at.z) <= up && flat(one.at, at) <= least) {
+                least = flat(one.at, at);
+                best = i;
+            }
+        }
+
+        return best;
+    }
+
+    bool linked(int a, int b) const {
+        const auto& links = point(a).links;
+        return std::find(links.begin(), links.end(), static_cast<std::int16_t>(b)) != links.end();
+    }
+
+    static float flat(const MapPoint& a, const MapPoint& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+private:
+    // In a free place, or in that of the one he was at longest ago.
+    int add(const MapPoint& at, int keep) {
+        int to = size();
+
+        if (to >= kTrailMost) {
+            to = -1;
+
+            for (int i = 0; i < size(); ++i) {
+                if (i != keep && (to < 0 || point(i).used < point(to).used)) {
+                    to = i;
+                }
+            }
+
+            if (point(to).used != 0) {
+                remove(to);
+            }
+        } else {
+            m_points.emplace_back();
+        }
+
+        m_points[static_cast<std::size_t>(to)] = {at, 1, {-1, -1, -1, -1, -1, -1}};
+        ++m_count;
+        return to;
+    }
+
+    void remove(int i) {
+        for (const std::int16_t other : point(i).links) {
+            if (other >= 0) {
+                unlink(other, i);
+                --m_links;
+            }
+        }
+
+        m_points[static_cast<std::size_t>(i)] = {};
+        --m_count;
+    }
+
+    void unlink(int from, int to) {
+        auto& links = m_points[static_cast<std::size_t>(from)].links;
+        std::replace(links.begin(), links.end(), static_cast<std::int16_t>(to), std::int16_t{-1});
+    }
+
+    // False when either has no room for one more.
+    bool link(int a, int b) {
+        auto& one = m_points[static_cast<std::size_t>(a)].links;
+        auto& other = m_points[static_cast<std::size_t>(b)].links;
+        const auto here = std::find(one.begin(), one.end(), std::int16_t{-1});
+        const auto there = std::find(other.begin(), other.end(), std::int16_t{-1});
+
+        if (here == one.end() || there == other.end()) {
+            return false;
+        }
+
+        *here = static_cast<std::int16_t>(b);
+        *there = static_cast<std::int16_t>(a);
+        ++m_links;
+        return true;
+    }
+
+    std::vector<TrailPoint> m_points;
+    int m_count = 0;
+    int m_links = 0;
+    int m_last = -1;
+    std::uint32_t m_clock = 0;
+};
+
+}  // namespace dds

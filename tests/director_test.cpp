@@ -14,6 +14,7 @@
 #include "charge.h"
 #include "pose.h"
 #include "ranks.h"
+#include "trails.h"
 
 #define CHECK(c) \
     do { if (!(c)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); std::exit(1); } } while (0)
@@ -646,6 +647,42 @@ int main() {
         floor(8, -5, 20, 5, 4);
         make({-4.5f, 0.5f, 0});
         CHECK(open(12.5f, 0.5f) && std::fabs(map.point(map.cell_at(12.5f, 0.5f)).z - 4) < 0.01f && !open(0.5f, 7.5f));
+    }
+    // His trail: a point every two units, one way through a place however often he goes there.
+    {
+        CHECK(on_foot(0) && on_foot(2) && on_foot(0x13) && !on_foot(7) && !on_foot(0x31) && !on_foot(0x40) && !on_foot(-1) && !on_foot(0x7B));
+        Trails trails;
+        trails.clear();
+        bool shut = false;
+        const auto clear = [&](const MapPoint&, const MapPoint&) { return !shut; };
+        const auto go = [&](float from, float to, float y, float z = 0) {
+            for (float x = from; from < to ? x <= to : x >= to; x += from < to ? 0.1f : -0.1f) trails.walk({x, y, z}, clear);
+        };
+        go(0, 20, 0);
+        CHECK(trails.points() >= 10 && trails.points() <= 11 && trails.links() == trails.points() - 1);
+        const int once = trails.points();
+        for (int i = 0; i < 5; ++i) { go(20, 0, 0.3f); go(0, 20, -0.3f); }
+        CHECK(trails.points() <= once + 1 && trails.links() <= once + 1);
+        go(0, 20, 0, 5);  // The storey over it is another place.
+        CHECK(trails.points() >= 2 * once - 1);
+        // Too far for a jump, or with something between: no link, and it goes on from there.
+        trails.clear();
+        CHECK(trails.walk({0, 0, 0}, clear) == Trails::Step::Went && trails.walk({0.5f, 0, 0}, clear) == Trails::Step::None);
+        CHECK(trails.walk({9, 0, 0}, clear) == Trails::Step::Went && trails.links() == 1);
+        CHECK(trails.walk({30, 0, 0}, clear) == Trails::Step::Broke && trails.links() == 1);
+        shut = true;
+        CHECK(trails.walk({33, 0, 0}, clear) == Trails::Step::Broke && trails.points() == 4);
+        shut = false;
+        trails.part();
+        CHECK(trails.walk({36, 0, 0}, clear) == Trails::Step::Went && trails.links() == 1);
+        // Full: the longest not walked go first, with their links, and every link leads both ways.
+        trails.clear();
+        for (int row = 0; row < 30; ++row) { if (row % 2) go(200, 0, row * 4.0f); else go(0, 200, row * 4.0f); }
+        CHECK(trails.points() == kTrailMost && trails.size() == kTrailMost);
+        CHECK(trails.nearest({100, 0, 0}, 3, 1) < 0 && trails.nearest({100, 116, 0}, 1.5f, 1) >= 0);
+        int ends = 0;
+        for (int i = 0; i < trails.size(); ++i) for (int to : trails.point(i).links) if (to >= 0) { ++ends; CHECK(trails.linked(to, i) && trails.point(to).used != 0); }
+        CHECK(ends == 2 * trails.links());
     }
     // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.
     {

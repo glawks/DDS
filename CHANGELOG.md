@@ -2,6 +2,16 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.17.0
+
+Tested against a pretend game only. It looks and plays like 0.16.0.
+
+- **Smarter navigation**, a switch in the settings, on by default. Off: no map of the floor and no trail, and the
+  Vendor runs straight away from you as in 0.15.0.
+- **The mod remembers where you walk** in a level, until the game closes. Nothing uses it yet. It needs OpenRAC to say
+  what Ratchet does; without that it keeps nothing, and the log says so. The log's line "nav: trail of ... points" comes
+  every two minutes and at each load.
+
 ## 0.16.0
 
 Seen in the real game with 0.15.0: the Runaway Vendor's flight works. What follows is tested against a pretend game only.
