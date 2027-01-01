@@ -189,6 +189,8 @@ void arm() {
 // A world for the waves: a flat floor and water farther than g_shore from the middle, and a wall at y = g_wall.
 bool g_world;
 float g_shore = 1e9f, g_wall = 1e9f;
+int g_body = -1;  // One with faces of its own, all about it.
+std::uint32_t moby_address(int slot);
 int g_lines, g_settled;
 // Laid out as the game's: an original's data is large, a copy's as large, in the port's room, and a
 // spawned moby has 0x80 bytes, slot after slot. An enemy's home and its gun are far into its data.
@@ -230,6 +232,7 @@ int host_triangles(const float lo[3], const float hi[3], openrac_collision_trian
         add(l, g_wall, -9, r, g_wall, -9, l, g_wall, 9, 5, -1);
         add(r, g_wall, 9, l, g_wall, 9, r, g_wall, -9, 5, -1);
     }
+    if (g_body >= 0) { const auto at = moby_address(g_body) + kMobyPosition; const float x = get<float>(at), y = get<float>(at + 4) + 0.5f; add(x - 2, y, -9, x + 2, y, -9, x, y, 9, 5, g_body); }
     g_most_faces = std::max(g_most_faces, count);
     return count;
 }
@@ -257,7 +260,11 @@ std::uint32_t game_make(std::int32_t oclass) {
     return m;
 }
 int host_drive(openrac_mod*, int slot, int on) { CHECK(slot >= 900 && on == 0); return OPENRAC_HOOK_OK; }
-int host_paint(openrac_mod*, openrac_gaddr, std::uint32_t material, std::uint32_t) { CHECK(OPENRAC_MOBY_MATERIAL_KIND(material) == OPENRAC_MOBY_MATERIAL_ENERGY); ++g_painted; return OPENRAC_HOOK_OK; }
+int g_bumps, g_white;  // Hits on Ratchet by a charge, and the times one was drawn white.
+float g_bump;
+int host_slot_of(openrac_gaddr m) { return (int)((m - kMobys) / kMobyBytes); }
+int host_hit(openrac_mod*, const openrac_hit* h) { CHECK(h->size == sizeof *h && moby_address(h->victim) == kHeroAt && moby_address(h->attacker) != kHeroAt && h->mask == kBite && std::fabs(std::hypot(h->position[0], h->position[1]) - 1) < 0.01); g_bump = h->damage; ++g_bumps; return OPENRAC_HOOK_OK; }
+int host_paint(openrac_mod*, openrac_gaddr, std::uint32_t material, std::uint32_t colour) { g_white += colour == 0xFFFFFF; CHECK(OPENRAC_MOBY_MATERIAL_KIND(material) == OPENRAC_MOBY_MATERIAL_ENERGY); ++g_painted; return OPENRAC_HOOK_OK; }
 void* host_function(const char* name) {
     if (!std::strcmp(name, g_disc->spawn_ammo)) return (void*)game_ammo;
     if (!std::strcmp(name, g_disc->make_moby)) return (void*)game_make;
@@ -467,6 +474,8 @@ int main(int argc, char** argv) {
     api.moby_spawn = host_spawn;
     api.moby_drive = host_drive;
     api.moby_material = host_paint;
+    api.moby_hit = host_hit;
+    api.moby_slot_of = host_slot_of;
     auto* handle = (openrac_mod*)&info;
 
     api.version = "jp";
@@ -956,6 +965,54 @@ int main(int argc, char** argv) {
             }
             CHECK(found == 1);
         }
+        // The Bodyguard's charge: a warning in place, then past where Ratchet was, hitting him once if he
+        // is still there; not through a wall, and not while it is knocked down.
+        for (int how = 0; how < 5; ++how) {
+            const auto again = std::exchange(g_restart, nullptr);
+            g_wall = 1e9f;
+            start(0);
+            g_restart = again;
+            for (int s : g_copy_slots) if (s < 500) { const auto d = copy_data(s); put<std::uint32_t>(d, d + 0x50); put<std::uint8_t>(d + 0x50 + 0x14, 4); put<float>(d + 0x50, 40.0f); put<float>(moby_address(s) + kMobyScale, 1.0f); }
+            // Asked for in turn: two kinds are between one Bodyguard and the next.
+            g_asked_special = how == 0 ? 1 : kSpecials;
+            while (g_asked_special > 0) g_tick(g_tick_user, 0);
+            play(1);
+            std::uint32_t m = 0;
+            for (int s : out()) if (near(get<float>(moby_address(s) + kMobyScale), kSpecialKinds[kBrute].size)) m = moby_address(s);
+            CHECK(m != 0);
+            const struct { float x, y, z; } hero{get<float>(kHeroAt + kMobyPosition), get<float>(kHeroAt + kMobyPosition + 4), get<float>(kHeroAt + kMobyPosition + 8)};
+            g_body = (int)((m - kMobys) / kMobyBytes);  // Its own faces are not in its way.
+            const auto y = [&] { return get<float>(m + kMobyPosition + 4); };
+            const auto stand = [&] { put<float>(m + kMobyPosition, hero.x); put<float>(m + kMobyPosition + 4, hero.y - 10); put<float>(m + kMobyPosition + 8, hero.z); };
+            put<std::uint8_t>(m + kMobyBehavior, 3);
+            stand();
+            g_bumps = g_white = 0;
+            g_log.clear();
+            if (how == 2) g_wall = hero.y - 5;
+            int ticks = 0;
+            for (; get<float>(m + kMobyPitch) > -0.4f && ticks < 600; ++ticks) { stand(); frame(); }
+            if (how == 2) { CHECK(ticks == 600 && g_white == 0 && g_bumps == 0); g_wall = 1e9f; continue; }
+            CHECK(ticks < 600 && near(y(), hero.y - 10) && near(get<float>(m + kMobyYaw), 1.570796) && g_white >= 1);
+            if (how == 3) {
+                put<std::uint8_t>(m + kMobyBehavior, 5);
+                frame();
+                stand();
+                for (int i = 0; i < 120; ++i) frame();
+                CHECK(told("charge: broken off") == 1 && near(y(), hero.y - 10) && g_bumps == 0);
+                continue;
+            }
+            for (int i = 0; i < 300 && told("charge: ran") == 0; ++i) {
+                // He steps aside, or jumps, as it starts.
+                if (how == 1) put<float>(kHeroAt + kMobyPosition, hero.x + (y() > hero.y - 9.9f ? 5.0f : 0.0f));
+                if (how == 4) put<float>(kHeroAt + kMobyPosition + 8, hero.z + (y() > hero.y - 9.9f ? 2.0f : 0.0f));
+                frame();
+            }
+            put<float>(kHeroAt + kMobyPosition, hero.x);
+            put<float>(kHeroAt + kMobyPosition + 8, hero.z);
+            CHECK(y() > hero.y + 2 && y() < hero.y + 6 && g_bumps == (how == 0) && told(how == 0 ? "hit you" : "missed") == 1);
+            CHECK(how != 0 || g_bump == std::ceil(4 * kSpecialKinds[kBrute].damage));
+        }
+        g_body = -1;
         // One that the game leaves there with no health (a Swamp Beast of 0.11.0) is taken away: counted
         // once, its bar closed. Not while it still falls.
         {

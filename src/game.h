@@ -83,6 +83,7 @@ inline constexpr std::uint32_t kDataMove = 0x18u;      // and the seventh pointe
 inline constexpr std::uint32_t kMovePath = 0x3Cu;      // whose s32 here is the path it stays in, or -1.
 inline constexpr std::uint32_t kMobyScale = 0x2Cu;      // f32.
 inline constexpr std::uint32_t kMobyBolts = 0xB4u;      // s16: what it drops.
+inline constexpr std::uint32_t kMobyPitch = 0xF4u;      // f32: below 0 is nose up.
 inline constexpr std::uint32_t kMobyYaw = 0xF8u;        // f32.
 inline constexpr std::uint32_t kClassCollision = 0x10u;  // u32 in the class record.
 inline constexpr std::uint32_t kClassKind = 0x46u;      // s16 in the class record: 5 an enemy.
@@ -93,6 +94,9 @@ inline constexpr std::uint32_t kHits = 64u;
 inline constexpr std::uint32_t kHitBytes = 0x40u;
 inline constexpr std::uint32_t kHitSource = 0x20u;  // u32: the moby that dealt it.
 inline constexpr std::uint32_t kHitDamage = 0x2Cu;  // f32.
+
+// What the bite of an enemy is to Ratchet (rac2-decomp: mutant_swamp_beast_update, coll_test_hit_at_bone).
+inline constexpr std::uint32_t kBite = 0x4000001u;
 
 // The orb of a nanotech crate: with itself as its parent it floats free, and flies to Ratchet when he
 // is hurt and near (rac2-decomp: moby_create_effect_at_position, nanotech_ball_update). It is all sparks

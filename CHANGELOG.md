@@ -2,6 +2,18 @@
 
 Each entry says what was seen in the real game and what only in tests against a pretend one.
 
+## 0.12.0
+
+Seen in the real game with 0.11.3 (Oozla, Lancer): hits on ordinary and special enemies take what they should, and
+special enemies last (Bodyguard 53 hits in 14.8 s). The Minirocket Tube was not in that log. What is below is
+tested against a pretend game only.
+
+- **The Overpaid Bodyguard charges.** It rears back and blinks white for 0.9 s, then runs at where you were, 4
+  units past it. Step aside or jump over it. It hits as hard as its bite, and only once. Every 6 s at most, from
+  6 to 16 units off, with a clear way and safe floor. A hit that knocks it down stops it.
+- Only for Swamp Beasts so far, so on Oozla: each kind of enemy has to be read first.
+- No newer OpenRAC needed: the whole body leans, not its joints.
+
 ## 0.11.3
 
 Seen in the real game with 0.11.2 (Oozla): nanotech drops. A special enemy died to the Minirocket Tube with no

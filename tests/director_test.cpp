@@ -10,6 +10,7 @@
 #include "pacer.h"
 #include "reinforcements.h"
 #include "relief.h"
+#include "charge.h"
 #include "ranks.h"
 
 #define CHECK(c) \
@@ -432,6 +433,45 @@ int main() {
         const auto roof = [] (float z) { return Face{{{-9, -9, z}, {9, -9, z}, {0, 9, z}}, {0, 0, -1}}; };
         CHECK(room(roof(3), 1) && !room(roof(2), 1) && room(roof(2), 0) && room(roof(0), 1));
         CHECK(room({{{-9, -9, -6}, {9, -9, 6}, {0, 20, 0}}, {-0.55f, 0, 0.83f}}, 1));
+    }
+    // The charge: not at once, a warning, a run as long as it is told, and a rest.
+    {
+        using Do = Charge::Do;
+        Charge c;
+        double t = 0.0;
+        const auto until = [&] (Do what, double away) { for (int i = 0; i < 9999; ++i) { t += 1 / 60.0; if (c.step(1 / 60.0, away) == what) return true; } return false; };
+        CHECK(!until(Do::AskWay, 5.0) && !until(Do::AskWay, 17.0) && !c.busy());
+        c = Charge{};
+        t = 0.0;
+        CHECK(until(Do::AskWay, 10) && std::fabs(t - Charge::kFirst) < 0.05);
+        c.wait();
+        t = 0.0;
+        CHECK(until(Do::AskWay, 10) && std::fabs(t - Charge::kLookAgain) < 0.05 && c.lean() == 0);
+        c.start();
+        t = 0.0;
+        int blinks = 0;
+        for (bool was = false; c.phase() == Charge::Phase::Rear; ) {
+            const Do now = c.step(1 / 60.0, 10);
+            t += 1 / 60.0;
+            CHECK(c.lean() <= 0 && c.lean() >= -Charge::kBack);
+            if (now == Do::Launch) break;
+            CHECK(now == (t < Charge::kRear - Charge::kLock - 1e-6 ? Do::Aim : Do::Hold) || std::fabs(t - Charge::kRear + Charge::kLock) < 0.02);
+            blinks += c.lit() && !was;
+            was = c.lit();
+        }
+        CHECK(blinks >= 2 && blinks <= 3 && std::fabs(t - Charge::kRear) < 0.03 && c.lean() < -0.49);
+        c.launch(14);
+        t = 0.0;
+        CHECK(until(Do::Stop, 0) && c.run() == 14 && t > 14 / Charge::kSpeed && t < 14 / Charge::kSpeed + 0.2 && !c.lit());
+        CHECK(std::fabs(c.lean() - Charge::kDown) < 0.01);
+        while (c.busy()) c.step(1 / 60.0, 10);
+        t = 0.0;
+        CHECK(until(Do::AskWay, 10) && std::fabs(t - Charge::kAgain) < 0.05);
+        c.start();
+        c.step(1 / 60.0, 10);
+        c.end();  // Knocked out of it.
+        CHECK(!c.busy() && c.lean() == 0 && !c.lit());
+        CHECK(charger(2466) != nullptr && charger(2501) == nullptr);
     }
     // A special enemy: small hits whole, big ones cut, and no gun takes it down much faster than meant.
     {

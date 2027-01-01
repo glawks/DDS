@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "arena.h"
+#include "charge.h"
 #include "director.h"
 #include "engaged.h"
 #include "game.h"
@@ -62,6 +63,10 @@ constexpr int kTriangles = 8192;        // Room for the collision near Ratchet a
 constexpr int kTrianglesMost = 65536;
 constexpr float kFlat = 0.7f;        // The least a floor's normal points up.
 constexpr float kEyeHeight = 1.0f;   // Of the lines that look for walls.
+constexpr int kRunMost = 22;         // The most units one charges.
+constexpr float kRunWide = 0.8f;     // Half as wide as it is as it runs,
+constexpr float kRunReach = 2.0f;    // and it hits this near,
+constexpr float kRunHigh = 1.6f;     // unless he is this far over it.
 constexpr float kDeepest = 6.0f;     // How far under an enemy its floor may be.
 constexpr float kRoomWide = 1.6f;    // An enemy comes where this much all round it is free,
 constexpr float kRoomHigh = 2.5f;    // and this much over it: times its size for a special one.
@@ -255,6 +260,13 @@ struct State {
         double let_through = 0.0; // and did take,
         double counted = 0.0;     // of that up to the last tick,
         double unseen = 0.0;      // and what it lost to anything else.
+
+        // Its charge: from here, this way, with the floor at each unit of it.
+        Charge charge{};
+        Place from{};
+        float turn = 0.0f;
+        std::array<float, kRunMost + 1> floors{};
+        bool lit = false;         // Drawn white.
     };
 
     // The last hit changed in each place of the game's ring.
@@ -2386,6 +2398,191 @@ bool send_one(const Place& hero) {
     return false;
 }
 
+// Look at the ground for a run: enemies, the one that runs too, are not in the way.
+void look_for_run(const Place& from, float reach) {
+    look_at_ground(from, reach, kLevelWith + 3.0f);
+    const auto first = state().ground.begin();
+    const auto end = std::remove_if(
+        first + state().triangles, first + state().solids,
+        [](const auto& one) { return is_enemy(moby_at(one.moby)); }
+    );
+    state().solids = static_cast<int>(end - first);
+}
+
+// How far one can run from `from` along `turn`, up to `far` units: over safe floor, to a wall or a crate.
+// The height of the floor at each unit is put in `floors`. Where look_at_ground looked.
+int run_way(const Place& from, float turn, int far, std::array<float, kRunMost + 1>& floors) {
+    const float ahead[2] = {std::cos(turn), std::sin(turn)};
+    Place last = from;
+    int surface = -1;
+
+    if (!floor_at(last, kStepHeight, surface)) {
+        return 0;
+    }
+
+    floors[0] = last.z;
+
+    for (int i = 1; i <= std::min(far, kRunMost); ++i) {
+        Place next{last.x + ahead[0], last.y + ahead[1], last.z};
+        int kind = -1;
+
+        if (!floor_at(next, kStepHeight, kind)
+            || (!safe_ground(kind) && ground(kind) != ground(surface))) {
+            return i - 1;
+        }
+
+        for (const float side : {-kRunWide, kRunWide}) {
+            const float a[3] = {last.x - side * ahead[1], last.y + side * ahead[0], last.z + kEyeHeight};
+            const float b[3] = {
+                a[0] + (1.0f + kRunWide) * ahead[0], a[1] + (1.0f + kRunWide) * ahead[1], next.z + kEyeHeight
+            };
+            float along = 0.0f;
+
+            if (first_on_line(state().ground.data(), state().solids, a, b, along) != nullptr) {
+                return i - 1;
+            }
+        }
+
+        floors[static_cast<std::size_t>(i)] = next.z;
+        last = next;
+    }
+
+    return std::min(far, kRunMost);
+}
+
+// The Bodyguard's charge: this tick of it. The game's own code goes on meanwhile, so that it is hit and
+// animated as ever; where it is and how it leans are the mod's.
+void charge(State::OneSpecial& one, const Charger& how, const Place& hero) {
+    Charge& charge = one.charge;
+    const int behavior = read<std::uint8_t>(one.moby + kMobyBehavior);
+    const auto paint = [&](bool lit) {
+        if (one.lit != lit) {
+            one.lit = lit;
+            state().mod->moby_material(
+                one.moby, OPENRAC_MOBY_MATERIAL_ENERGY_AT(lit ? OPENRAC_MOBY_MATERIAL_ENERGY_TOP : 8),
+                lit ? 0xFFFFFFu : kSpecialKinds[one.kind].colour
+            );
+        }
+    };
+
+    // Knocked down, dying or dead; or he is.
+    if ((behavior != how.walks && behavior != how.bites) || (one.full > 0.0 && one.health <= 0.0)
+        || hero_health() <= 0) {
+        if (charge.busy()) {
+            charge.end();
+            state().mod->info("charge: broken off");
+        }
+
+        paint(false);
+        return;
+    }
+
+    const Place here = place_of(one.moby);
+    const float away = flat_distance(here, hero);
+    const float to_him = std::atan2(hero.y - here.y, hero.x - here.x);
+    const Charge::Do next = charge.step(1.0 / state().disc->ticks_per_second, away);
+    Place at = one.from;
+
+    switch (next) {
+    case Charge::Do::Nothing:
+        paint(false);
+        return;
+    case Charge::Do::AskWay:
+        look_for_run(here, static_cast<float>(Charge::kFar));
+
+        // All the way to him, or not at all.
+        if (behavior != how.walks || std::fabs(hero.z - here.z) > kLevelWith
+            || static_cast<float>(run_way(here, to_him, static_cast<int>(away), one.floors)) < away - 2.0f) {
+            charge.wait();
+            return;
+        }
+
+        charge.start();
+        one.from = at = here;
+        one.turn = to_him;
+        break;
+    case Charge::Do::Aim:
+        one.turn = to_him;
+        break;
+    case Charge::Do::Launch: {
+        look_for_run(at, static_cast<float>(kRunMost) + 2.0f);
+        const int far = run_way(
+            at, one.turn, static_cast<int>(std::ceil(away + Charge::kPast)), one.floors
+        );
+        charge.launch(far);
+        break;
+    }
+    case Charge::Do::Hold:
+    case Charge::Do::Move:
+    case Charge::Do::Stop:
+        break;
+    }
+
+    if (next == Charge::Do::Move || next == Charge::Do::Stop) {
+        const auto run = static_cast<float>(charge.run());
+        const int whole = std::min(static_cast<int>(run), kRunMost - 1);
+        const float part = run - static_cast<float>(whole);
+        const float floor = one.floors[static_cast<std::size_t>(whole)];
+        const float after = static_cast<float>(whole) + 1.0f <= std::ceil(run)
+                                ? one.floors[static_cast<std::size_t>(whole) + 1] : floor;
+        at.x += run * std::cos(one.turn);
+        at.y += run * std::sin(one.turn);
+        at.z += floor + part * (after - floor) - one.floors[0];
+
+        // Into him, unless he is over it.
+        if (!charge.struck() && flat_distance(at, hero) < kRunReach && std::fabs(hero.z - at.z) < kRunHigh) {
+            charge.strike();
+            openrac_hit hit{};
+            hit.size = sizeof hit;
+            hit.victim = state().mod->api().moby_slot_of(hero_moby());
+            hit.attacker = state().mod->api().moby_slot_of(one.moby);
+            hit.mask = kBite;
+            hit.damage = one.block != 0
+                             ? std::max(1.0f, static_cast<float>(read<std::uint8_t>(one.block + kBlockDamage)))
+                             : 1.0f;
+            // In Going Commando OpenRAC gives the game this as the way it pushes, not the place.
+            hit.position[0] = std::cos(one.turn);
+            hit.position[1] = std::sin(one.turn);
+            hit.position[2] = 1.0f;
+            state().mod->api().moby_hit(state().mod->handle(), &hit);
+        }
+
+        if (next == Charge::Do::Stop) {
+            one.from = at;
+            char text[120];
+            std::snprintf(
+                text, sizeof text, "charge: ran %.0f, %s", charge.run(), charge.struck() ? "hit you" : "missed"
+            );
+            state().mod->info(text);
+        }
+    }
+
+    paint(charge.lit());
+    put_place(one.moby + kMobyPosition, at);
+    write<float>(one.moby + kMobyPitch, static_cast<float>(charge.lean()));
+    write<float>(one.moby + kMobyYaw, one.turn);
+
+    const auto data = read<std::uint32_t>(one.moby + kMobyPvars);
+
+    for (const unsigned level : how.levels) {
+        if (in_ram(data + level, 4u)) {
+            write<float>(data + level, 0.0f);
+        }
+    }
+
+    settle(one.moby);
+}
+
+void update_charges(const Place& hero) {
+    for (State::OneSpecial& one : state().specials) {
+        const Charger* how = one.kind == kBrute ? charger(one.oclass) : nullptr;
+
+        if (how != nullptr) {
+            charge(one, *how, hero);
+        }
+    }
+}
+
 // Where an enemy's health is, 0 when its data has not the usual blocks in its first `bytes`.
 std::uint32_t health_block(std::uint32_t moby, std::uint32_t bytes) {
     const auto data = read<std::uint32_t>(moby + kMobyPvars);
@@ -2609,6 +2806,7 @@ void update_waves() {
     }
 
     const Place hero = place_of(moby);
+    update_charges(hero);
     report_sent(hero);
 
     if (look_around(hero)) {
@@ -3126,4 +3324,4 @@ void load(openrac::Mod& mod) {
 }  // namespace
 }  // namespace dds
 
-OPENRAC_MOD_CPP("dynamic-difficulty", "0.11.3", dds::load)
+OPENRAC_MOD_CPP("dynamic-difficulty", "0.12.0", dds::load)
